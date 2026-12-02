@@ -88,6 +88,46 @@ Please see the [UAIBot documentation](http://uaibot.github.io/).
 
 If you know Portuguese, you can also see my [Robotic Manipulator course](https://viniciusmgn.github.io/aulas_manipuladores), which uses UAIBot.
 
+<h2>Robot definitions</h2>
+
+```python
+from uaibot import AUV, Manipulator, Robot, UAV
+
+crazyflie = Robot.create_crazyflie(name="cf")
+x500 = UAV.create_x500(dt=0.005)
+omnicopter = UAV.create_omnicopter(visual=False)
+
+robot = Robot.from_json("robot.json", name="demo")
+arm = Manipulator.from_dict({"links": [{"a": 0.25, "joint_type": 0}]})
+rov = AUV.from_dict({"parameters": {"dt": 0.02}})
+```
+
+`Robot.from_json` and `Robot.from_dict` accept `"type": "manipulator"`,
+`"uav"`, or `"auv"`. The concrete classes infer their type. Existing UAV
+preset files with a `rotors` array are also accepted. The factory
+definitions are in `uaibot/robot/models`.
+
+- Manipulators take ordered DH `links` with `theta`, `d`, `alpha`, `a`,
+  and `joint_type` (0 revolute, 1 prismatic). A link can have `meshes` and
+  `collision_objects` with `type` set to `ball`, `box` or `cylinder` and
+  the corresponding constructor dimensions. The definition can include
+  `q0`, `joint_limits` (`null` for an unbounded endpoint), and a
+  `dynamics` object with the arguments to `configure_dynamics`.
+- UAV and AUV definitions can include a `parameters` object with fields
+  from their native parameter class, and an initial inertial `twist`.
+  The UAV preset format also accepts rotor geometry, thrust limits, lag
+  and separate visual poses, as shown in the bundled JSON files.
+- For all three classes, top-level `meshes` describe the body or base.
+  A mesh can specify `url`, `scale`, a 4×4 local `htm`, and
+  `material` (a `MeshMaterial` options object, or an OBJ's MTL `url`).
+  Relative paths are based on the JSON file's directory. Set `asset_base`
+  to override that directory or to locate assets for `from_dict`.
+  Use `visual=False` to omit visual meshes.
+
+The Crazyflie visuals are from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/bitcraze_crazyflie_2) and the dynamics use the [Gym-PyBullet-Drones CF2X URDF](https://github.com/learnsyslab/gym-pybullet-drones/blob/781e4340fd1a83d643ae8f874b9ec0172d0a99d3/gym_pybullet_drones/assets/cf2x.urdf).
+The X500 and Omnicopter presets use the [PX4 Gazebo X500](https://github.com/PX4/PX4-gazebo-models/tree/e5997f455e33ec071c7c677fc59a65781de496a4/models/x500_base) and [PX4 Gazebo Classic Omnicopter](https://github.com/PX4/PX4-SITL_gazebo-classic/tree/ab7dbc572b4519238f8263ef4a288e6eb80a6076/models/omnicopter) data and meshes.
+Upstream asset notices are in `uaibot/robot/models/licenses`.
+
 <h2>Why "UAIBot"?</h2>
 
 "Uai" is an interjection commonly used by mineiros, that is, people who were born in the state of Minas Gerais, Brazil. It is one of the regional symbols of Minas Gerais. It is pronounced like the English "why" and has roughly the same meaning, used when mineiros are confused or in doubt. Indeed, some linguistic researchers think that the origin of this interjection is exactly the English word "why".

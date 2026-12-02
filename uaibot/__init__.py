@@ -41,6 +41,7 @@ except ImportError:
 
 __all__ = [
     "Utils", "Robot", "Manipulator", "UAV", "AUV", "Link", "Simulation", "Demo",
+    "create_crazyflie", "create_x500", "create_omnicopter",
     "Arrow", "Ball", "Box", "ConvexPolytope", 
     "Cylinder", "Frame", "Group", "HTMLDiv", 
     "PointCloud", "PointLight", "RigidObject", "Vector",

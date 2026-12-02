@@ -1043,7 +1043,7 @@ class Simulation:
         for obj in self.list_of_objects:
             
             code = obj.gen_code(port = self.local_host_port)
-            string = re.sub("//USER INPUT GOES HERE", code, string)
+            string = re.sub("//USER INPUT GOES HERE", lambda _: code, string, count=1)
             max_time = max(max_time, obj._max_time)
 
         sim_id = str(time.time()).replace(".","")

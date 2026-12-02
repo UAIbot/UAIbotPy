@@ -42,10 +42,12 @@ from ._create_magician_e6 import _create_magician_e6
 from ._create_kinova_gen3 import _create_kinova_gen3
 from ._create_jaco import _create_jaco
 from ._create_ur_ur3e import _create_ur_ur3e
+from ._create_uav import create_crazyflie, create_omnicopter, create_x500
 
 from .links import Link
 from ._manipulator_dynamics import _ManipulatorDynamics
 from ._dynamics import pose_array
+from ._model_io import build_robot, directory_url, read_definition
 
 from ._constrained_control import _constrained_control
 from ._dist_struct_robot_obj import DistStructRobotObj, DistStructLinkObj
@@ -96,6 +98,34 @@ class Robot(Groupable):
     #######################################
     # Robot constructors
     #######################################
+
+    @classmethod
+    def from_json(cls, source, *, asset_base=None, **overrides):
+        """Load a robot definition from a local JSON file or an HTTP(S) URL.
+
+        Relative mesh paths resolve against the JSON file's directory, or
+        against `asset_base` when supplied. Keyword arguments override
+        fields in the definition, such as `name`, `htm` and `visual`.
+        """
+        definition, base = read_definition(source)
+        return cls.from_dict(definition, asset_base=base if asset_base is None else asset_base,
+                             **overrides)
+
+    @classmethod
+    def from_dict(cls, definition, *, asset_base=None, **overrides):
+        """Construct a robot from an in-memory definition.
+
+        `Robot` dispatches on the `type` field. Legacy definitions with
+        `rotors` select UAV, and definitions without a type or rotors
+        select Manipulator. The concrete classes also accept their own
+        definitions without a type field.
+        """
+        base = directory_url("." if asset_base is None else asset_base)
+        return build_robot(cls, definition, base, overrides)
+
+    create_crazyflie = staticmethod(create_crazyflie)
+    create_x500 = staticmethod(create_x500)
+    create_omnicopter = staticmethod(create_omnicopter)
 
     @staticmethod
     def create_kuka_kr5(htm: HTMatrix = np.identity(4), name: str ='', color: str ="#df6c25",
