@@ -73,7 +73,7 @@ include = ["uaibot*"]
 
 [tool.setuptools.package-data]
 "uaibot.simulation" = ["*.js"]
-"uaibot.robot" = ["models/*/*.json", "models/*/*.obj", "models/*/*.mtl", "models/*/*.png", "models/licenses/*"]
+"uaibot.robot" = ["models/*/*.json"]
 "uaibot" = ["c_implementation/**/*"]
 
 [tool.cibuildwheel]
