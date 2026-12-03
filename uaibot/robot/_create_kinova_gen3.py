@@ -4,7 +4,7 @@ from uaibot.utils import Utils
 from uaibot.simobjects.cylinder import Cylinder
 from uaibot.simobjects.box import Box
 from uaibot.graphics.model3d import Model3D
-from uaibot.graphics.meshmaterial import MTLMeshMaterial
+from uaibot.graphics.mtlmeshmaterial import MTLMeshMaterial
 from uaibot.robot.links import Link
 from ._dynamics import dynamics_backend
 

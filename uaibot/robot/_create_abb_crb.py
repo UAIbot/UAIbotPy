@@ -1,8 +1,8 @@
 from uaibot.utils import *
 
-from graphics.meshmaterial import *
-from graphics.model3d import *
-from graphics.mtlmeshmaterial import *
+from uaibot.graphics.meshmaterial import *
+from uaibot.graphics.model3d import *
+from uaibot.graphics.mtlmeshmaterial import *
 
 from uaibot.simobjects.ball import *
 from uaibot.simobjects.box import *
