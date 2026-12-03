@@ -27,18 +27,18 @@ class Utils:
 
     UAIBOT_NAME_TYPES = ['uaibot.', 'cylinder.', 'box.', 'ball.', 'convexpolytope.', 'robot.', 'simulation.', 'meshmaterial.', 'mtlmeshmaterial.',
                              'glbmeshmaterial.', 'texture.', 'pointlight.', 'frame.', 'model3d.', 'links.', 'pointcloud.', 'arrow.', 'rigidobject.',
-                             '.group', '.htmldiv', 'CPP_GeometricPrimitives', 'CPP_DistStructRobotObj','CPP_AABB']
+                             '.group', '.htmldiv', 'CPP_GeometricPrimitives', 'CPP_DistStructRobotObj','CPP_AABB', 'curve.']
 
     IS_SIMPLE = ['uaibot.Ball', 'uaibot.Box', 'uaibot.Cylinder', 'uaibot.ConvexPolytope']
     
     IS_METRIC = ['uaibot.Ball', 'uaibot.Box', 'uaibot.Cylinder', 'uaibot.PointCloud', 'uaibot.ConvexPolytope']
 
     IS_GROUPABLE = ['uaibot.Ball', 'uaibot.Box', 'uaibot.Cylinder', 'uaibot.ConvexPolytope', 'uaibot.Frame',
-                    'uaibot.RigidObject', 'uaibot.Group', 'uaibot.Robot', 'uaibot.PointLight']
+                    'uaibot.RigidObject', 'uaibot.Group', 'uaibot.Robot', 'uaibot.PointLight', 'uaibot.Curve']
 
     IS_OBJ_SIM = ['uaibot.Ball', 'uaibot.Box', 'uaibot.Cylinder', 'uaibot.ConvexPolytope', 'uaibot.Robot',
                   'uaibot.PointLight', 'uaibot.Frame', 'uaibot.PointCloud', 'uaibot.Arrow',
-                  'uaibot.RigidObject', 'uaibot.Group', 'uaibot.HTMLDiv']
+                  'uaibot.RigidObject', 'uaibot.Group', 'uaibot.HTMLDiv', 'uaibot.Curve',  'uaibot.CurveSE3']
     
 
     #######################################
@@ -1062,7 +1062,10 @@ class Utils:
             return " must be an file of the types: '" + str(types) + "'"
 
         try:
-            h = httplib2.Http(disable_ssl_certificate_validation=True) #Change this later
+            h = httplib2.Http(
+                disable_ssl_certificate_validation=True,
+                timeout=45,
+            ) #Change this later
             resp = h.request(url, 'HEAD')
             if int(resp[0]['status']) < 400:
                 return "ok!"
@@ -1327,7 +1330,8 @@ def smooth_min(x: List[float], r: float) -> float:
 def smooth_max(x: List[float], r: float) -> float:
     return ub_cpp.smooth_max(x, r)
 
+def expSE3(X: np.ndarray):
+    return ub_cpp.expSE3(X)
 
-
-
-
+def SmapSE3(xi: np.ndarray):
+    return ub_cpp.SmapSE3(xi)

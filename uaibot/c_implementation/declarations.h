@@ -240,6 +240,7 @@ struct GeometricPrimitives {
   MatrixXf A_local;
   VectorXf b_local;
   std::vector<Eigen::Vector3f> vertices_local;
+  std::vector<Eigen::Vector3f> edges_local;
 
   // For point cloud and convex polytopes
   vector<Vector3f> points_gp;
@@ -432,3 +433,9 @@ VectorFieldResult vectorfield_SE3(
     const vector<Eigen::MatrixXd>& curve_derivative =
         std::vector<Eigen::MatrixXd>(),
     double delta = c_delta, double ds = c_ds);
+
+double EEdistance(const Eigen::Matrix4d V, const Eigen::Matrix4d W);
+
+Eigen::Matrix4d expSE3(const Eigen::Matrix4d X);
+
+Eigen::Matrix4d SmapSE3(const Eigen::VectorXd xi);
