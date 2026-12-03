@@ -34,8 +34,8 @@ from ._add_col_object import _add_col_object
 from ._attach_object import _attach_object
 from ._detach_object import _detach_object
 
-from ._compute_dist import _compute_dist
-from ._compute_dist_auto import _compute_dist_auto
+from ._compute_dist import _compute_dist, _diststructrobotobj_cpp2py
+from ._compute_dist_auto import _compute_dist_auto, _diststructrobotauto_cpp2py
 from ._check_free_config import _check_free_config
 
 from ._create_kuka_kr5 import _create_kuka_kr5
@@ -1482,6 +1482,24 @@ class Robot:
     """
 
         return _compute_dist_auto(self, q, old_dist_struct, tol, no_iter_max, max_dist, h, eps, mode)
+
+    def signed_distance(self, obj: MetricObject, q: Optional[Vector] = None, htm: Optional[HTMatrix]=None, 
+                        max_dist: float = np.inf, gamma: float = 1e-2, is_conservative: bool = True,
+                        epsilon: float = 1e-6, eps_edge: float=-1, mode: str = 'auto') -> "DistStructRobotObj":
+
+        if q is None:
+            q = self.q
+        if htm is None:
+            htm = self.htm
+        dsro = self.cpp_robot.signed_distance(obj.cpp_obj, q, htm, max_dist, gamma, is_conservative, epsilon, eps_edge)
+        return _diststructrobotobj_cpp2py(dsro, obj, self)
+
+    def signed_distance_auto(self, q: Optional[Vector] = None, max_dist: float = np.inf, gamma: float = 1e-2,
+                             is_conservative: bool = True, epsilon: float = 1e-6, eps_edge: float=-1, mode: str = 'auto') -> "DistStructRobotAuto":
+        if q is None:
+            q = self.q
+        dsra = self.cpp_robot.signed_distance_auto(q, max_dist, gamma, is_conservative, epsilon, eps_edge)
+        return _diststructrobotauto_cpp2py(dsra, self)
 
     def check_free_config(self, q: Optional[Vector]=None, htm: Optional[HTMatrix]=None, 
                           obstacles: List[MetricObject]=[], check_joint: bool = True, check_auto: bool = True,

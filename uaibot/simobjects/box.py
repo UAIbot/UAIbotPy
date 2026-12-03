@@ -12,6 +12,9 @@ if TYPE_CHECKING:
     
 from uaibot.utils.types import HTMatrix, Matrix, Vector, MetricObject
 from typing import Optional, Tuple, List
+import os
+if os.environ['CPP_SO_FOUND']=="1":
+    import uaibot_cpp_bind as ub_cpp
 
 class Box:
     """
@@ -513,3 +516,21 @@ class Box:
         else:
             pr = obj_cpp.projection(Utils.cvt(point), h, eps)
             return Utils.cvt(pr.proj), pr.dist
+
+    def signed_distance(self, box2: "Box", gamma:float=2., is_conservative: bool = True, skip_gradient: bool = False, epsilon: float = 1e-6, eps_edge: float = 1e-6, mode: str ='auto') -> float:
+        # Currently implemented only in C++. Raise NotImplementedError if mode is 'python' or (mode is 'auto' and c++ is not available)
+        if (mode == 'python') or (mode=='auto' and os.environ['CPP_SO_FOUND']=='0'):
+            raise NotImplementedError("The method 'signed_distance' is only implemented in c++ mode!")
+        res = ub_cpp.distance_box2box(Utils.obj_to_cpp(self), Utils.obj_to_cpp(box2), gamma, is_conservative, skip_gradient, epsilon, eps_edge)
+        return res
+
+    def get_candidate_normals(self, box2: "Box", is_conservative: bool = True, eps_edge: float = 1e-6, mode: str ='auto') -> List[Vector]:
+        if (mode == 'python') or (mode=='auto' and os.environ['CPP_SO_FOUND']=='0'):
+            raise Exception("The method 'get_candidate_normals' is only available in c++ mode!")
+        res = ub_cpp.get_candidate_normals(Utils.obj_to_cpp(self), Utils.obj_to_cpp(box2), is_conservative)
+        return res
+    def get_vertices(self, mode: str = 'auto') -> List[Vector]:
+        if (mode == 'python') or (mode=='auto' and os.environ['CPP_SO_FOUND']=='0'):
+            raise Exception("The method 'get_vertices' is only available in c++ mode!")
+        return ub_cpp.get_box_vertices(Utils.obj_to_cpp(self))
+
