@@ -56,7 +56,8 @@ class CMakeBuild(build_ext):
             build_args = ["cmake", "--build", ".", "--config", "Release"]
             # Parallel builds in windows are not consistent enough to set them here (/m for MSVC, f -j for others)
             if sys.platform != "win32":
-                num_jobs = multiprocessing.cpu_count()
+                num_cpus = multiprocessing.cpu_count()
+                num_jobs = max(1, min(4, num_cpus // 2))
                 build_args.extend(["--", f"-j{num_jobs}"])
 
             subprocess.run(build_args,
