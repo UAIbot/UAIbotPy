@@ -228,6 +228,45 @@ class PointCloud extends Objsim {
 
 }
 
+async function loadObjMesh(manager, asset) {
+	const loader = new OBJLoader(manager);
+	const material = asset.mesh_material;
+	const usesMtl = material.type === 'mtl';
+	if (usesMtl) {
+		const mtlLoader = new MTLLoader(manager);
+		const materials = material.source === undefined
+			? await mtlLoader.loadAsync(material.url)
+			: mtlLoader.parse(new TextDecoder().decode(
+				Uint8Array.from(atob(material.source), char => char.charCodeAt(0))), '');
+		materials.preload();
+		loader.setMaterials(materials);
+	}
+
+	let root;
+	if (asset.compressed_obj === undefined) {
+		root = await loader.loadAsync(asset.url);
+	} else {
+		const response = await fetch('data:application/gzip;base64,' + asset.compressed_obj);
+		const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+		root = loader.parse(await new Response(stream).text());
+	}
+	root.scale.setScalar(asset.scale);
+	root.applyMatrix4(asset.matrix);
+	root.traverse(child => {
+		if (!(child instanceof Mesh)) return;
+		if (!usesMtl) {
+			child.material = material;
+		} else if (material.opacity !== undefined) {
+			for (const mat of [child.material].flat()) {
+				mat.opacity = material.opacity;
+				mat.transparent = material.opacity < 1;
+				mat.needsUpdate = true;
+			}
+		}
+	});
+	return root;
+}
+
 class RigidObject extends Objsim {
 
 	constructor(_frames, _list_3dobject) {
@@ -236,6 +275,7 @@ class RigidObject extends Objsim {
 		this.shape = new Group();
 		this.shape.matrixAutoUpdate = false;
 
+		this.pendingObjMeshes = 0;
 		const manager = new LoadingManager();
 
 		let loader;
@@ -243,20 +283,11 @@ class RigidObject extends Objsim {
 		for (let i = 0; i < _list_3dobject.length; i++) {
 			const _3dobject = _list_3dobject[i];
 			if (_3dobject.type === 'obj') {
-				loader = new OBJLoader(manager);
-				loader.load(_3dobject.url, (root) => {
-
-					root.scale.set(_3dobject.scale, _3dobject.scale, _3dobject.scale);
-					root.applyMatrix4(_3dobject.matrix)
-
-					root.traverse(function (child) {
-						if (child instanceof Mesh) {
-							child.material = _3dobject.mesh_material;
-						}
-					});
-
-					this.shape.add(root);
-				});
+				this.pendingObjMeshes += 1;
+				loadObjMesh(manager, _3dobject)
+					.then(root => this.shape.add(root))
+					.catch(error => console.error('Could not load OBJ mesh', _3dobject.url, error))
+					.finally(() => { this.pendingObjMeshes -= 1; });
 			}
 			if (_3dobject.type === 'stl') {
 				loader = new STLLoader(manager);
@@ -329,6 +360,10 @@ class RigidObject extends Objsim {
             }
 		}
 
+	}
+
+	hasLoaded() {
+		return this.pendingObjMeshes === 0;
 	}
 
 	setEnvMapTemp(variable, envMap) {
@@ -516,10 +551,8 @@ class Robot extends Objsim {
 	loadObj(obj, name1, name2, axisVisible) {
 
 		const manager = new LoadingManager();
-		const objLoader = new OBJLoader(manager);
 		const stlLoader = new STLLoader(manager);
 		const colladaLoader = new ColladaLoader(manager);
-		const mtlLoader = new MTLLoader(manager);
 		const gltfloader = new GLTFLoader(manager);
 
 
@@ -527,57 +560,10 @@ class Robot extends Objsim {
 
 
 			if (obj[i].type == "obj") {
-				if (obj[i].mesh_material.type == 'mtl') {
-					mtlLoader.load(obj[i].mesh_material.url, (materials) => {
-						materials.preload();
-
-						objLoader.setMaterials(materials);
-						objLoader.load(obj[i].url, (root) => {
-							root.scale.set(obj[i].scale, obj[i].scale, obj[i].scale);
-							root.applyMatrix4(obj[i].matrix);
-
-							// Override opacity if specified
-							const userOpacity = obj[i].mesh_material?.opacity;
-							if (userOpacity !== undefined) {
-								root.traverse((child) => {
-									if (child instanceof Mesh && child.material) {
-										if (Array.isArray(child.material)) {
-											child.material.forEach((mat) => {
-												if (mat) {
-													mat.opacity = userOpacity;
-													mat.transparent = userOpacity < 1.0;
-													mat.needsUpdate = true;
-												}
-											});
-										} else {
-											child.material.opacity = userOpacity;
-											child.material.transparent = userOpacity < 1.0;
-											child.material.needsUpdate = true;
-										}
-									}
-								});
-							}
-
-
-							this.shape.getObjectByName(name2).add(root);
-							this.loadedObjs += 1;
-						});
-					});
-				} else {
-					objLoader.load(obj[i].url, (root) => {
-						root.scale.set(obj[i].scale, obj[i].scale, obj[i].scale);
-						root.applyMatrix4(obj[i].matrix);
-
-						root.traverse((child) => {
-							if (child instanceof Mesh) {
-								child.material = obj[i].mesh_material;
-							}
-						});
-
-						this.shape.getObjectByName(name2).add(root);
-						this.loadedObjs += 1;
-					});
-				}
+				loadObjMesh(manager, obj[i])
+					.then(root => this.shape.getObjectByName(name2).add(root))
+					.catch(error => console.error('Could not load OBJ mesh', obj[i].url, error))
+					.finally(() => { this.loadedObjs += 1; });
 			}
 			if (obj[i].type == "stl") {
 				stlLoader.load(obj[i].url, (root) => {

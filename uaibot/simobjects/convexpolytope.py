@@ -162,7 +162,7 @@ class ConvexPolytope(Simple):
 
     @property
     def A_local(self) -> np.matrix:
-        """The A matrix that forms the convex polytope according to
+        """The A matrix that forms the convex polytope according to 
         Ap<=b. In local frame
         """
         return self._A_local
@@ -172,7 +172,6 @@ class ConvexPolytope(Simple):
         """The b matrix that forms the convex polytope according to
         Ap<=b in local frame."""
         return self._b_local
-
     @property
     def vertexes(self) -> List[np.matrix]:
         """All the vertexes of the polygon"""
@@ -292,7 +291,7 @@ class ConvexPolytope(Simple):
         self._vertexes, self._faces = compute_polytope(A_m, b_m)
 
         self._A = np.matrix(A_m)
-        self._b = np.matrix(b_m).reshape((n, 1))
+        self._b = np.matrix(b_m).reshape((n,1))
         self._A_local = np.array(A)
         self._b_local = np.array(b).reshape(-1, 1)
         self._htm = htm_m

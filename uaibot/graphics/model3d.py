@@ -2,6 +2,7 @@ from uaibot.utils import *
 from uaibot.graphics.meshmaterial import *
 import numpy as np
 from uaibot.utils.types import HTMatrix, Matrix, Vector, SimObject
+from urllib.parse import urlsplit
 
 
 
@@ -73,7 +74,7 @@ class Model3D:
         if not (Utils.get_uaibot_type(mesh_material) in ALLOWED_MESHES_TYPES or (mesh_material is None)):
             raise Exception("The parameter 'mesh_material' should be a "+str(ALLOWED_MESHES_TYPES)+" object or 'None'.")
 
-        self._type = url[url.rfind(".")+1:len(url)+1]
+        self._type = urlsplit(url).path.rsplit(".", 1)[-1]
         
         if (not self._type == 'obj') and  Utils.get_uaibot_type(mesh_material) == "uaibot.MTLMeshMaterial":
             raise Exception("The parameter 'mesh_material' is a of MTL type, but the object is not of type '.obj'. MTL files are only supported to obj.")
