@@ -27,7 +27,7 @@ dependencies = [
     "requests",
     "scipy>=1.10",
 ]
-license-files = ['LICEN[CS]E*']
+
 keywords = ["robotics", "simulator"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -67,6 +67,7 @@ test = [
 [tool.setuptools]
 include-package-data = true
 zip-safe = false
+license-files = ['LICEN[CS]E*']
 
 [tool.setuptools.packages.find]
 include = ["uaibot*"]
