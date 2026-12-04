@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <ostream>
+#include <utility>
 
 // This is uaibot header file
 #include "declarations.h"
@@ -337,8 +338,7 @@ getMinkowskiDifference(const std::vector<Eigen::Vector3f> &pointsA,
 
 std::vector<Eigen::Vector3f>
 getFaceNormalVectors(const GeometricPrimitives &polyhedron) {
-  // Returns a set with normals and opposite of normals for each face of the
-  // polyhedron.
+  // Return the outward face normals in world coordinates.
   if (polyhedron.type == 1) {
     // Box case
     std::vector<Eigen::Vector3f> normals(6);
@@ -354,15 +354,11 @@ getFaceNormalVectors(const GeometricPrimitives &polyhedron) {
     normals[5] = -polyhedron.htm.block<3, 1>(0, 2);
     return normals;
   } else if (polyhedron.type == 4) {
-    // Polytope case
-    int rowsA = polyhedron.A.rows();
-    std::vector<Eigen::Vector3f> normals(rowsA);
-    // Each normal is given by the rows of A, so we add both the row and -row
-    // normalized
-    for (int i = 0; i < rowsA; i = i + 2) {
-      Eigen::Vector3f normal = polyhedron.A.row(i).normalized();
-      normals[i] = normal;
-      normals[i + 1] = -normal;
+    const Eigen::Matrix3f rotation = polyhedron.htm.block<3, 3>(0, 0);
+    std::vector<Eigen::Vector3f> normals;
+    normals.reserve(polyhedron.face_normals_local.size());
+    for (const auto &normal : polyhedron.face_normals_local) {
+      normals.push_back(rotation * normal);
     }
     return normals;
   } else {
@@ -510,8 +506,13 @@ getEdgeVectors(const GeometricPrimitives &polyhedron) {
     edges[11] = polyhedron.htm.block<3, 1>(0, 2);
     return edges;
   } else if (polyhedron.type == 4) {
-    // This currently only supports platonic solids
-    return getPlatonicSolidEdges(polyhedron);
+    const Eigen::Matrix3f rotation = polyhedron.htm.block<3, 3>(0, 0);
+    std::vector<Eigen::Vector3f> edges;
+    edges.reserve(polyhedron.edges_local.size());
+    for (const auto &edge : polyhedron.edges_local) {
+      edges.push_back(rotation * edge);
+    }
+    return edges;
 
   } else {
     throw std::invalid_argument("Unsupported primitive type for edge vectors");
@@ -568,6 +569,13 @@ getCandidateNormals(const GeometricPrimitives &polyhedron1,
                     float eps = 1e-6) {
   std::vector<Eigen::Vector3f> faceNormals1 = getFaceNormalVectors(polyhedron1);
   std::vector<Eigen::Vector3f> faceNormals2 = getFaceNormalVectors(polyhedron2);
+  // For min(n · (a - b)), use inward normals of A and outward normals of B.
+  // Box normals already occur in opposite pairs; keep their legacy order.
+  if (polyhedron1.type != 1) {
+    for (auto &normal : faceNormals1) {
+      normal = -normal;
+    }
+  }
   if (isConservative) {
     return make_tuple(faceNormals1, faceNormals2,
                       std::vector<Eigen::Vector3f>());
@@ -632,72 +640,7 @@ std::tuple<float, float> shapingFunctionWithGradient(float u, float k,
 // Distance functions
 // ----------------------------------------------------------------------------------------
 tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distBox2Box(const GeometricPrimitives &polyhedron1,
-            const GeometricPrimitives &polyhedron2, float gamma,
-            bool isConservative, bool skipGradient, float epsilon,
-            float epsEdge) {
-  // Throw error if the inputs are not boxes (not Implemented yet)
-  if (polyhedron1.type != 1 || polyhedron2.type != 1) {
-    throw std::invalid_argument("Both inputs must be box primitives");
-  }
-  std::vector<Eigen::Vector3f> A = getBoxVertices(polyhedron1);
-  std::vector<Eigen::Vector3f> B = getBoxVertices(polyhedron2);
-  tuple<std::vector<Eigen::Vector3f>, std::vector<Eigen::Vector3f>,
-        std::vector<Eigen::Vector3f>>
-      normalsTuple = getCandidateNormals(polyhedron1, polyhedron2,
-                                         isConservative, epsEdge);
-  std::vector<Eigen::Vector3f> normalsA = get<0>(normalsTuple);
-  std::vector<Eigen::Vector3f> normalsB = get<1>(normalsTuple);
-  std::vector<Eigen::Vector3f> edgeNormals = get<2>(normalsTuple);
-  // std::cout << "[DEBUG] BOX2BOX RECEIVED: " << epsEdge << std::endl;
-  return distSet2Set(A, B, normalsA, normalsB, edgeNormals, gamma, skipGradient,
-                     epsilon);
-}
-
-tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distSet2Set(const GeometricPrimitives &polyhedron1,
-            const GeometricPrimitives &polyhedron2, float gamma,
-            bool isConservative, bool skipGradient, float epsilon,
-            float epsEdge) {
-  // Throw errors if type is different than 1 or 4 (not Implemented yet for
-  // non-polyhedra)
-  if ((polyhedron1.type != 1 && polyhedron1.type != 4) ||
-      (polyhedron2.type != 1 && polyhedron2.type != 4)) {
-    throw std::invalid_argument(
-        "Both inputs must be either box primitives or polytope primitives");
-  }
-  std::vector<Eigen::Vector3f> vertices1_local = polyhedron1.vertices_local;
-  std::vector<Eigen::Vector3f> vertices2_local = polyhedron2.vertices_local;
-  // Get A, B as the world vertices of the two polyhedra
-  Eigen::Matrix4f htm1 = polyhedron1.htm;
-  Eigen::Matrix4f htm2 = polyhedron2.htm;
-  std::vector<Eigen::Vector3f> A, B;
-  A.reserve(vertices1_local.size());
-  B.reserve(vertices2_local.size());
-
-  for (const auto &v : vertices1_local) {
-    Eigen::Vector4f vh(v.x(), v.y(), v.z(), 1.0f);
-    Eigen::Vector4f wh = htm1 * vh;
-    A.push_back(wh.head<3>());
-  }
-  for (const auto &v : vertices2_local) {
-    Eigen::Vector4f vh(v.x(), v.y(), v.z(), 1.0f);
-    Eigen::Vector4f wh = htm2 * vh;
-    B.push_back(wh.head<3>());
-  }
-  tuple<std::vector<Eigen::Vector3f>, std::vector<Eigen::Vector3f>,
-        std::vector<Eigen::Vector3f>>
-      normalsTuple = getCandidateNormals(polyhedron1, polyhedron2,
-                                         isConservative, epsEdge);
-  std::vector<Eigen::Vector3f> normalsA = get<0>(normalsTuple);
-  std::vector<Eigen::Vector3f> normalsB = get<1>(normalsTuple);
-  std::vector<Eigen::Vector3f> edgeNormals = get<2>(normalsTuple);
-  return distSet2Set(A, B, normalsA, normalsB, edgeNormals, gamma, skipGradient,
-                     epsilon);
-}
-
-tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distSet2Set(std::vector<Eigen::Vector3f> verticesA,
+holderDistanceGeometry(std::vector<Eigen::Vector3f> verticesA,
             std::vector<Eigen::Vector3f> verticesB,
             std::vector<Eigen::Vector3f> normalsA,
             std::vector<Eigen::Vector3f> normalsB,
@@ -838,4 +781,193 @@ distSet2Set(std::vector<Eigen::Vector3f> verticesA,
   }
   return make_tuple(finalDist, gradVertsMinkowski, gradVertsA, gradVertsB,
                     gradNormals);
+}
+
+namespace {
+
+using PoseGradient = Eigen::Matrix<double, 6, 1>;
+using Vectors3d = Eigen::Matrix<double, 3, Eigen::Dynamic>;
+
+struct HolderGeometry {
+  Vectors3d vertices;
+  std::vector<Eigen::Vector3d> directions;
+};
+
+HolderGeometry holderGeometry(const GeometricPrimitives &primitive,
+                              bool is_conservative, float eps_edge) {
+  HolderGeometry geometry;
+  if (primitive.type == 1) {
+    const auto vertices = getBoxVertices(primitive);
+    geometry.vertices.resize(3, vertices.size());
+    for (size_t i = 0; i < vertices.size(); ++i) {
+      geometry.vertices.col(i) = vertices[i].cast<double>();
+    }
+  } else if (primitive.type == 4) {
+    const Eigen::Matrix3d rotation = primitive.htm.block<3, 3>(0, 0).cast<double>();
+    const Eigen::Vector3d translation = primitive.htm.block<3, 1>(0, 3).cast<double>();
+    geometry.vertices.resize(3, primitive.vertices_local.size());
+    for (size_t i = 0; i < primitive.vertices_local.size(); ++i) {
+      geometry.vertices.col(i) = rotation * primitive.vertices_local[i].cast<double>()
+                                 + translation;
+    }
+  } else {
+    throw std::invalid_argument("Hölder distance requires box or convex polytope primitives");
+  }
+
+  const auto face_normals = getFaceNormalVectors(primitive);
+  for (const auto &normal : face_normals) {
+    geometry.directions.push_back(normal.cast<double>().normalized());
+  }
+  if (!is_conservative) {
+    const auto directions = getEdgeNormalVectors(getEdgeVectors(primitive), {}, eps_edge);
+    for (const auto &direction : directions) {
+      geometry.directions.push_back(direction.cast<double>().normalized());
+    }
+  }
+  if (geometry.vertices.cols() == 0 || geometry.directions.empty()) {
+    throw std::invalid_argument("Hölder distance requires a bounded polyhedron with vertices and faces");
+  }
+  return geometry;
+}
+
+// Use the n-ary Hölder minimum so the derivative of the pose API agrees with
+// the Torch reduction. Scaling by the extremum keeps all ratios at most one.
+double holderMinimum(const Eigen::VectorXd &values, double gamma,
+                     Eigen::VectorXd *gradient) {
+  const double extremum = values.minCoeff();
+  if (extremum == 0.0) {
+    if (gradient) {
+      gradient->setZero(values.size());
+    }
+    return 0.0;
+  }
+
+  const double p = gamma + 1.0;
+  if (extremum > 0.0) {
+    const double sum = (extremum / values.array()).pow(p).sum();
+    const double value = extremum * std::pow(sum, -1.0 / p);
+    if (gradient) {
+      *gradient = (value / values.array()).pow(p + 1.0).matrix();
+    }
+    return value;
+  }
+
+  const Eigen::ArrayXd negative = (-values.array()).max(0.0);
+  const double sum = (negative / -extremum).pow(p).sum();
+  const double value = extremum * std::pow(sum, 1.0 / p);
+  if (gradient) {
+    *gradient = (negative / -value).pow(gamma).matrix();
+  }
+  return value;
+}
+
+std::pair<double, double> shapeHolder(double value, double gamma, double epsilon) {
+  if (epsilon == 0.0) {
+    return {value, 1.0};
+  }
+  const double power = std::pow(std::abs(value), gamma);
+  const double ratio = power == 0.0 ? 0.0 : 1.0 / (1.0 + epsilon / power);
+  return {value * ratio, ratio * (1.0 + gamma * (1.0 - ratio))};
+}
+
+double holderPair(const HolderGeometry &a, const HolderGeometry &b,
+                  double gamma, double epsilon, PoseGradient *gradient_a) {
+  const Eigen::Index count_a = a.vertices.cols();
+  const Eigen::Index count_b = b.vertices.cols();
+  Vectors3d differences(3, count_a * count_b);
+  for (Eigen::Index i = 0; i < count_a; ++i) {
+    differences.middleCols(i * count_b, count_b) = a.vertices.col(i).replicate(1, count_b)
+                                                   - b.vertices;
+  }
+
+  const Eigen::Index direction_count = a.directions.size() + b.directions.size();
+  Eigen::VectorXd shaped(direction_count);
+  Eigen::VectorXd weights;
+  Eigen::Matrix<double, 6, Eigen::Dynamic> direction_gradients;
+  if (gradient_a) {
+    direction_gradients.resize(6, direction_count);
+  }
+
+  Eigen::Index index = 0;
+  const auto evaluate = [&](const Eigen::Vector3d &normal, bool owned_by_a) {
+    const Eigen::VectorXd projections = differences.transpose() * normal;
+    const double minimum = holderMinimum(projections, gamma, gradient_a ? &weights : nullptr);
+    const auto shape = shapeHolder(minimum, gamma, epsilon);
+    shaped(index) = shape.first;
+    if (gradient_a) {
+      // For a left perturbation of A, dp/dxi_A uses the opposite vertex b
+      // when n is attached to A, and a when n is attached to B:
+      // n·(a-b) -> [n, b×n] or [n, a×n]. A common perturbation gives zero.
+      const Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+          projection_weights(weights.data(), count_a, count_b);
+      Eigen::Vector3d lever;
+      if (owned_by_a) {
+        lever = b.vertices * projection_weights.colwise().sum().transpose();
+      } else {
+        lever = a.vertices * projection_weights.rowwise().sum();
+      }
+      direction_gradients.col(index).head<3>() = shape.second * weights.sum() * normal;
+      direction_gradients.col(index).tail<3>() = shape.second * lever.cross(normal);
+    }
+    ++index;
+  };
+
+  // For min(n · (a - b)), A's face directions point inward and B's outward.
+  // The edge directions are already included with both signs.
+  for (const auto &direction : a.directions) {
+    evaluate(-direction, true);
+  }
+  for (const auto &direction : b.directions) {
+    evaluate(direction, false);
+  }
+
+  const double maximum = -holderMinimum(-shaped, gamma, gradient_a ? &weights : nullptr);
+  const auto shape = shapeHolder(maximum, gamma, epsilon);
+  if (gradient_a) {
+    *gradient_a = shape.second * (direction_gradients * weights);
+  }
+  return shape.first;
+}
+
+}  // namespace
+
+HolderPoseResult holderDistance(const std::vector<GeometricPrimitives> &objects_a,
+                                const std::vector<GeometricPrimitives> &objects_b,
+                                double gamma, bool is_conservative,
+                                bool skip_gradient, double epsilon,
+                                float eps_edge) {
+  if (!std::isfinite(gamma) || gamma <= 0.0 ||
+      !std::isfinite(epsilon) || epsilon < 0.0 || !std::isfinite(eps_edge)) {
+    throw std::invalid_argument("Expected finite gamma > 0, epsilon >= 0, and eps_edge");
+  }
+
+  const auto extract = [&](const std::vector<GeometricPrimitives> &objects) {
+    std::vector<HolderGeometry> geometry;
+    geometry.reserve(objects.size());
+    for (const auto &object : objects) {
+      geometry.push_back(holderGeometry(object, is_conservative, eps_edge));
+    }
+    return geometry;
+  };
+  const auto geometry_a = extract(objects_a);
+  const auto geometry_b = extract(objects_b);
+
+  HolderPoseResult result;
+  result.distances.resize(geometry_a.size(), geometry_b.size());
+  if (!skip_gradient) {
+    result.grad_a.setZero(geometry_a.size(), 6);
+    result.grad_b.setZero(geometry_b.size(), 6);
+  }
+  for (size_t i = 0; i < geometry_a.size(); ++i) {
+    for (size_t j = 0; j < geometry_b.size(); ++j) {
+      PoseGradient gradient;
+      result.distances(i, j) = holderPair(geometry_a[i], geometry_b[j], gamma,
+                                         epsilon, skip_gradient ? nullptr : &gradient);
+      if (!skip_gradient) {
+        result.grad_a.row(i) += gradient.transpose();
+        result.grad_b.row(j) -= gradient.transpose();
+      }
+    }
+  }
+  return result;
 }

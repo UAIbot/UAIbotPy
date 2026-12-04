@@ -275,10 +275,10 @@ PYBIND11_MODULE(uaibot_cpp_bind, m) {
 
       .def("__str__", &Manipulator::toString)
       .def("__repr__", &Manipulator::toString)
-      .def("signed_distance", &Manipulator::signedDistance, py::arg("obj"),
+      .def("holder_distance", &Manipulator::holderDistance, py::arg("obj"),
            py::arg("q"), py::arg("htm"), py::arg("max_dist"), py::arg("gamma"),
            py::arg("is_conservative") = true, py::arg("epsilon") = 1e-6f, py::arg("eps_edge") = -1)
-      .def("signed_distance_auto", &Manipulator::signedDistanceAuto,
+      .def("holder_distance_auto", &Manipulator::holderDistanceAuto,
            py::arg("q"), py::arg("max_dist"), py::arg("gamma"),
            py::arg("is_conservative") = true, py::arg("epsilon")=1e-6f, py::arg("eps_edge")=-1);
 
@@ -295,16 +295,7 @@ PYBIND11_MODULE(uaibot_cpp_bind, m) {
   m.def("ee_distance", &EEdistance, py::arg("X"), py::arg("Y"));
   m.def("SmapSE3", &SmapSE3, py::arg("xi"));
   m.def("expSE3", &expSE3, py::arg("X"));
-  m.def("distance_box2box", &distBox2Box, py::arg("box1"), py::arg("box2"),
-        py::arg("gamma"), py::arg("is_conservative") = true,
-        py::arg("skip_gradient") = false, py::arg("epsilon") = 1e-6f,
-        py::arg("eps_edge") = 1e-6f);
   m.def("get_box_vertices", &getBoxVertices, py::arg("box"));
-  // m.def("distance_set2set", &distSet2Set, py::arg("vertices_A"),
-  // py::arg("vertices_B"),
-  //       py::arg("normals_A"), py::arg("normals_B"), py::arg("edge_normals"),
-  //       py::arg("gamma"), py::arg("skip_gradient") = false);
-  // Overloaded functions:
   m.def(
       "get_candidate_normals",
       [](const GeometricPrimitives &polyhedron1,
@@ -328,28 +319,26 @@ PYBIND11_MODULE(uaibot_cpp_bind, m) {
       },
       py::arg("values"), py::arg("r"));
   m.def(
-      "distance_set2set",
-      [](const GeometricPrimitives &polyhedron1,
-         const GeometricPrimitives &polyhedron2, float gamma,
-         bool is_conservative, bool skip_gradient, float epsilon, float epsEdge) {
-        return distSet2Set(polyhedron1, polyhedron2, gamma, is_conservative,
-                           skip_gradient, epsilon, epsEdge);
-      },
-      py::arg("polyhedron1"), py::arg("polyhedron2"), py::arg("gamma"),
-      py::arg("is_conservative") = true, py::arg("skip_gradient") = false,
-      py::arg("epsilon") = 1e-6f, py::arg("eps_edge") = 1e-6f);
-  m.def(
       "holder_distance",
-      [](std::vector<Eigen::Vector3f> verticesA,
-         std::vector<Eigen::Vector3f> verticesB,
-         std::vector<Eigen::Vector3f> normalsA,
-         std::vector<Eigen::Vector3f> normalsB,
-         std::vector<Eigen::Vector3f> edgeNormals, float gamma,
-         bool skipGradient, float epsilon) {
-        return distSet2Set(verticesA, verticesB, normalsA, normalsB,
-                           edgeNormals, gamma, skipGradient, epsilon);
+      [](const std::vector<GeometricPrimitives> &objects_a,
+         const std::vector<GeometricPrimitives> &objects_b, double gamma,
+         bool is_conservative, bool skip_gradient, double epsilon, float eps_edge) {
+        HolderPoseResult result;
+        {
+          py::gil_scoped_release release;
+          result = holderDistance(objects_a, objects_b, gamma, is_conservative,
+                                  skip_gradient, epsilon, eps_edge);
+        }
+        py::object gradients = py::none();
+        if (!skip_gradient) {
+          py::dict poses;
+          poses["grad_HA"] = py::cast(std::move(result.grad_a));
+          poses["grad_HB"] = py::cast(std::move(result.grad_b));
+          gradients = std::move(poses);
+        }
+        return py::make_tuple(std::move(result.distances), std::move(gradients));
       },
-      py::arg("vertices1"), py::arg("vertices2"), py::arg("normals1"),
-      py::arg("normals2"), py::arg("edge_normals"), py::arg("gamma"),
-      py::arg("skip_gradient") = false, py::arg("epsilon") = 1e-6f);
+      py::arg("objects_a"), py::arg("objects_b"), py::arg("gamma") = 2.0,
+      py::arg("is_conservative") = true, py::arg("skip_gradient") = false,
+      py::arg("epsilon") = 1e-6, py::arg("eps_edge") = 1e-6f);
 }

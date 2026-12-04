@@ -241,6 +241,7 @@ struct GeometricPrimitives {
   VectorXf b_local;
   std::vector<Eigen::Vector3f> vertices_local;
   std::vector<Eigen::Vector3f> edges_local;
+  std::vector<Eigen::Vector3f> face_normals_local;
 
   // For point cloud and convex polytopes
   vector<Vector3f> points_gp;
@@ -345,11 +346,11 @@ struct Manipulator {
                                         float tol, int no_iter_max,
                                         float max_dist, float h,
                                         float eps) const;
-  DistStructRobotObj signedDistance(GeometricPrimitives obj, VectorXf q,
+  DistStructRobotObj holderDistance(GeometricPrimitives obj, VectorXf q,
                                     Matrix4f htm, float max_dist, float gamma,
                                     bool isConservative, float epsilon, float eps_edge=1e-6f) const;
 
-  DistStructRobotAuto signedDistanceAuto(VectorXf q, float max_dist,
+  DistStructRobotAuto holderDistanceAuto(VectorXf q, float max_dist,
                                          float gamma,
                                          bool isConservative, float epsilon, float eps_edge=1e-6f) const;
 };

@@ -1,13 +1,16 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <queue>
 #include <random>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "declarations.h"
@@ -301,18 +304,13 @@ GeometricPrimitives GeometricPrimitives::create_convexpolytope(Matrix4f htm,
 
   MatrixXf A_norm = MatrixXf(num_constraints, dim);
   VectorXf b_norm = VectorXf(num_constraints);
-  MatrixXf A_local_norm = A;
-  VectorXf b_local_norm = b;
 
   for (int i = 0; i < num_constraints; ++i) {
     float row_norm = A_mod.row(i).norm();
-    float local_row_norm = A.row(i).norm();
 
     if (row_norm > 1e-6) {
       A_norm.row(i) = A_mod.row(i) / row_norm;
-      A_local_norm.row(i) = A.row(i) / local_row_norm;
       b_norm(i) = b_mod(i) / row_norm;
-      b_local_norm(i) = b(i) / local_row_norm;
     } else {
       A_norm.row(i) = A_mod.row(i);
       b_norm(i) = b_mod(i);
@@ -323,8 +321,8 @@ GeometricPrimitives GeometricPrimitives::create_convexpolytope(Matrix4f htm,
   gp.htm = htm;
   gp.A = A_norm;
   gp.b = b_norm;
-  gp.A_local = A_local_norm;
-  gp.b_local = b_local_norm;
+  gp.A_local = A_norm;
+  gp.b_local = b_norm;
 
   // 1. Build the N×4 half‑space matrix (each row: h0, h1, h2, h3)
   //    Inequality: n·x ≤ b  →  n·x – b ≤ 0  →  [nx, ny, nz, -b]
@@ -336,9 +334,8 @@ GeometricPrimitives GeometricPrimitives::create_convexpolytope(Matrix4f htm,
       hPoly.row(i) << n.x(), n.y(), n.z(), d;
   }
 
-  // 2. Enumerate vertices with the known interior point (origin)
-  Eigen::Matrix3Xd vPoly;   // will be 3 × M (columns are vertices)
-  // Eigen::Vector3d inner(0.0, 0.0, 0.0); // always inside in local frame
+  // Enumerate vertices in the body frame used by projection and support.
+  Eigen::Matrix3Xd vPoly;
   vertex_enumeration::enumerateVs(hPoly, vPoly);
 
   int num_vertices = vPoly.cols();
@@ -353,46 +350,57 @@ GeometricPrimitives GeometricPrimitives::create_convexpolytope(Matrix4f htm,
 
   gp.vertices_local = local_vertices;
 
-  // 4. Extract true edges from the halfspace/vertex data.
-  //    A true edge is a segment between two vertices that lies in at
-  //    least two face planes. Triangulation diagonals share only one plane.
-  std::vector<Eigen::Vector3f> local_edges;
-  const double edge_tol = 1e-8;   // plane-on tolerance, relative to unit normals
-
-  for (int i = 0; i < num_vertices; ++i) {
-      const Eigen::Vector3d vi = vPoly.col(i);
-
-      for (int j = i + 1; j < num_vertices; ++j) {
-          const Eigen::Vector3d vj = vPoly.col(j);
-
-          int common_faces = 0;
-
-          for (int f = 0; f < num_faces; ++f) {
-              const Eigen::Vector3d n = gp.A_local.row(f).cast<double>();
-              const double d = static_cast<double>(gp.b_local(f));
-
-              const bool vi_on_plane = std::abs(n.dot(vi) - d) <= edge_tol;
-              const bool vj_on_plane = std::abs(n.dot(vj) - d) <= edge_tol;
-
-              if (vi_on_plane && vj_on_plane) {
-                  ++common_faces;
-              }
-          }
-
-          // A geometric edge is incident to at least two faces.
-          if (common_faces >= 2) {
-              Eigen::Vector3d dir = vj - vi;
-              const double norm = dir.norm();
-
-              if (norm > edge_tol) {
-                  dir /= norm;
-                  local_edges.emplace_back(dir.cast<float>());
-              }
-          }
+  // A facet plane contains non-collinear vertices. Merge constraints that
+  // describe the same facet, such as the two triangles of one cuboid face.
+  std::vector<std::vector<bool>> facets;
+  const double plane_rtol = 8.0 * std::numeric_limits<float>::epsilon();
+  const double angular_tol = 1e-8;
+  const double vertex_scale = num_vertices > 0 ? vPoly.cwiseAbs().maxCoeff() : 0.0;
+  for (int f = 0; f < num_faces; ++f) {
+    const Eigen::Vector3d normal = gp.A_local.row(f).cast<double>();
+    if (normal.squaredNorm() == 0.0) {
+      continue;
+    }
+    const double offset = gp.b_local(f);
+    const double tolerance = plane_rtol * std::max(vertex_scale, std::abs(offset));
+    std::vector<int> incident;
+    std::vector<bool> facet(num_vertices, false);
+    for (int i = 0; i < num_vertices; ++i) {
+      const Eigen::Vector3d vertex = vPoly.col(i);
+      if (std::abs(normal.dot(vertex) - offset) <= tolerance) {
+        incident.push_back(i);
+        facet[i] = true;
       }
+    }
+    if (incident.size() < 3 ||
+        std::find(facets.begin(), facets.end(), facet) != facets.end()) {
+      continue;
+    }
+    const Eigen::Vector3d origin = vPoly.col(incident[0]);
+    const Eigen::Vector3d tangent = (vPoly.col(incident[1]) - origin).normalized();
+    for (size_t i = 2; i < incident.size(); ++i) {
+      const Eigen::Vector3d offset_in_face = vPoly.col(incident[i]) - origin;
+      if (tangent.cross(offset_in_face).norm() > angular_tol * offset_in_face.norm()) {
+        facets.push_back(std::move(facet));
+        gp.face_normals_local.push_back(normal.normalized().cast<float>());
+        break;
+      }
+    }
   }
 
-  gp.edges_local = local_edges;
+  // Preserve one direction per physical edge, including parallel edges.
+  for (int i = 0; i < num_vertices; ++i) {
+    for (int j = i + 1; j < num_vertices; ++j) {
+      int common_faces = 0;
+      for (const auto &facet : facets) {
+        if (facet[i] && facet[j] && ++common_faces == 2) {
+          const Eigen::Vector3d edge = vPoly.col(j) - vPoly.col(i);
+          gp.edges_local.push_back(edge.normalized().cast<float>());
+          break;
+        }
+      }
+    }
+  }
 
   float x_min = VERYBIGNUMBER;
   float x_max = -VERYBIGNUMBER;
@@ -2205,7 +2213,7 @@ DistStructRobotObj Manipulator::compute_dist(GeometricPrimitives obj,
   return dsro;
 }
 
-DistStructRobotObj Manipulator::signedDistance(GeometricPrimitives obj,
+DistStructRobotObj Manipulator::holderDistance(GeometricPrimitives obj,
                                                VectorXf q, Matrix4f htm,
                                                float max_dist, float gamma,
                                                bool isConservative, float epsilon, float eps_edge) const {
@@ -2264,8 +2272,8 @@ DistStructRobotObj Manipulator::signedDistance(GeometricPrimitives obj,
 
         tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf,
               Eigen::MatrixXf>
-            res = distSet2Set(P, B, normalsColObj, normalsObj, normalsEdges,
-                              gamma, false, epsilon);
+            res = holderDistanceGeometry(P, B, normalsColObj, normalsObj, normalsEdges,
+                                         gamma, false, epsilon);
         // PrimDistResult pdr = obj.dist_to(obj_copy, h, eps, tol,
         // no_iter_max, p_obj_0);
         float dist = get<0>(res);
@@ -2355,7 +2363,9 @@ DistStructRobotObj Manipulator::signedDistance(GeometricPrimitives obj,
   //       col_obj.htm = htm_link * geo_prim[ind_links][ind_obj_link].htm;
   //       if (AABB::dist_aabb(col_obj.get_aabb(), obj_aabb) < max_dist) {
   //         dists[row_idx] =
-  //             std::get<0>(distBox2Box(col_obj, obj, gamma, isConservative));
+  //             ::holderDistance({col_obj}, {obj}, gamma,
+//                              isConservative, true, epsilon, eps_edge)
+//                 .distances(0, 0);
   //       } else {
   //         dists[row_idx] = max_dist;  // treat far objects as clamped distance
   //       }
@@ -2521,7 +2531,7 @@ DistStructRobotAuto Manipulator::compute_dist_auto(
   return dsra;
 }
 
-DistStructRobotAuto Manipulator::signedDistanceAuto(VectorXf q, float max_dist,
+DistStructRobotAuto Manipulator::holderDistanceAuto(VectorXf q, float max_dist,
                                                     float gamma,
                                                     bool isConservative, float epsilon, float eps_edge) const {
   FKResult fkres = fk(q, this->htm_world_to_dh0, true);
@@ -2600,7 +2610,7 @@ DistStructRobotAuto Manipulator::signedDistanceAuto(VectorXf q, float max_dist,
 
             tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf,
                   Eigen::MatrixXf>
-                res = distSet2Set(P1, P2, normalsColObj1, normalsColObj2,
+                res = holderDistanceGeometry(P1, P2, normalsColObj1, normalsColObj2,
                                   normalsEdges, gamma, false, epsilon);
             float dist = get<0>(res);
             VectorXf grad = get<1>(res);
@@ -2750,7 +2760,7 @@ DistStructRobotAuto Manipulator::signedDistanceAuto(VectorXf q, float max_dist,
   //             std::vector<Eigen::Vector3f> normalsEdges = get<2>(normalsTuple);
   //
   //             // Only need the distance, ignore gradients
-  //             auto res = distSet2Set(P1, P2, normalsColObj1, normalsColObj2,
+  //             auto res = holderDistanceGeometry(P1, P2, normalsColObj1, normalsColObj2,
   //                                    normalsEdges, gamma, false, epsilon);
   //             dists(row_idx) = std::get<0>(res);
   //           } else {

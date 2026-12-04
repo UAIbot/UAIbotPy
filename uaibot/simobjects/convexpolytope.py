@@ -24,16 +24,13 @@ from uaibot.utils import (
     is_a_vector,
     obj_to_cpp,
     compute_dist,
+    holder_distance,
+    solve_qp,
     trn,
     register_cpp_type,
     GeometryKind,
 )
 from typing import Optional, Tuple, List
-if os.environ['CPP_SO_FOUND']=="1":
-    import uaibot_cpp_bind as ub_cpp
-
-if os.environ["CPP_SO_FOUND"] == "1":
-    import uaibot_cpp_bind as ub_cpp
 
 
 def is_unbounded(A, b):
@@ -103,6 +100,8 @@ def compute_htm(points):
     M = centered_points.transpose() @ centered_points
 
     _, _, Vt = np.linalg.svd(M)
+    if np.linalg.det(Vt) < 0:
+        Vt[-1] *= -1
 
     transformation_matrix = np.eye(4)
     transformation_matrix[:3, :3] = Vt.T
@@ -635,68 +634,15 @@ class ConvexPolytope(Simple):
         h: float = 0,
         eps: float = 0,
         mode: str = "auto",
-    ) -> Tuple[Vector, Vector, float, List]:
-        """
-        Compute Euclidean distance or differentiable distance between two objects.
-
-        If h>0 or eps > 0, it computes the Euclidean distance and it uses GJK's algorithm.
-
-        Else, it computes the differentiable distance through Generalized Alternating Projection (GAP).
-        See the paper 'A Differentiable Distance Metric for Robotics Through Generalized Alternating Projection'.
-        This only works in c++ mode, though.
-
-
-        Parameters
-        ----------
-        obj : an object of type 'MetricObject' (see IS_METRIC)
-            The other object for which we want to compute the distance.
-
-        p_init : a 3D vector (3-element list/tuple, (3,1)/(1,3)/(3,)-shaped numpy matrix/numpy array) or None
-            Initial point for closest point in this object. If 'None', is set to random.
-            (default: None).
-
-        tol : positive float
-            Convergence criterion of GAP: it stops when ||a[k+1]-a[k]|| < tol.
-            Only valid when h > 0 or eps > 0.
-            (default: 0.001m).
-
-        no_iter_max : positive int
-            Maximum number of iterations of GAP.
-            Only valid when h > 0 or eps > 0.
-            (default: 20 iterations).
-
-        h : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        eps : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        mode : string
-        'c++' for the c++ implementation, 'python' for the python implementation
-        and 'auto' for automatic ('c++' is available, else 'python').
-        (default: 'auto').
-
-        Returns
-        -------
-        point_this : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in this object.
-
-        point_other : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in the other object.
-
-        distance : float
-            Euclidean or differentiable distance.
-
-        hist_error: list of floats
-            History of convergence error.
-
-        """
-
-        return compute_dist(self, obj, p_init, tol, no_iter_max, h, eps, mode)
+        *,
+        distance: Optional[str] = None,
+        **holder_options,
+    ):
+        """Compute the selected distance to obj. See uaibot.utils.compute_dist."""
+        return compute_dist(
+            self, obj, p_init, tol, no_iter_max, h, eps, mode,
+            distance=distance, **holder_options,
+        )
 
     # Compute the projection of a point into an object
     def projection(
@@ -767,31 +713,26 @@ class ConvexPolytope(Simple):
             pr = obj_cpp.projection(cvt(point), h, eps)
             return cvt(pr.proj), pr.dist
 
-    def signed_distance(
+    def holder_distance(
         self,
-        poly2: "ConvexPolytope",
+        obj: MetricObject,
         gamma: float = 2.0,
         is_conservative: bool = True,
         skip_gradient: bool = False,
         epsilon: float = 1e-6,
         eps_edge: float = 1e-6,
         mode: str = "auto",
-    ) -> float:
-        # Currently implemented only in C++. Raise NotImplementedError if mode is 'python' or (mode is 'auto' and c++ is not available)
-        if (mode == "python") or (mode == "auto" and os.environ["CPP_SO_FOUND"] == "0"):
-            raise NotImplementedError(
-                "The method 'signed_distance' is only implemented in c++ mode!"
-            )
-        obj1 = ub_cpp.CPP_GeometricPrimitives.create_convexpolytope(
-            self.htm, self.A_local, self.b_local
-        )
-        obj2 = ub_cpp.CPP_GeometricPrimitives.create_convexpolytope(
-            poly2.htm, poly2.A_local, poly2.b_local
+        *,
+        device=None,
+    ):
+        """Return the (1, 1) distance matrix and both (1, 6) pose gradients.
+
+        See uaibot.utils.holder_distance for the pose convention and options.
+        """
+        return holder_distance(
+            self, obj, gamma, is_conservative, skip_gradient, epsilon,
+            eps_edge, mode, device=device,
         )
 
-        res = ub_cpp.distance_set2set(
-            obj1, obj2, gamma, is_conservative, skip_gradient, epsilon, eps_edge
-        )
-        return res
 
 register_cpp_type(ConvexPolytope, GeometryKind.CONVEX_POLYTOPE)

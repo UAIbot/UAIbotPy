@@ -212,7 +212,7 @@ def compute_controller(_q):
                 q=_q, obj=obs, h=h, eps=eps, no_iter_max=no_iter_max, tol=tol
             )
         else:
-            dr = robot.signed_distance(
+            dr = robot.holder_distance(
                 obj=obs,
                 q=_q,
                 gamma=gamma,
@@ -226,7 +226,7 @@ def compute_controller(_q):
 
     # real_dist = np.inf
     # for obs in real_obstacles:
-    #     # aux_dr = robot.signed_distance(
+    #     # aux_dr = robot.holder_distance(
     #     #         obj=obs,
     #     #         q=_q,
     #     #         gamma=gamma,
@@ -248,7 +248,7 @@ def compute_controller(_q):
             q=_q, h=0.1, eps=0.01, no_iter_max=no_iter_max, tol=tol
         )
     else:
-        dr = robot.signed_distance_auto(
+        dr = robot.holder_distance_auto(
             q=_q,
             gamma=gamma,
             is_conservative=is_conservative,

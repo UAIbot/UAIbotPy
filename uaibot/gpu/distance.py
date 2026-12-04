@@ -1,5 +1,4 @@
 import torch
-import numpy as np
 from uaibot.gpu.pairwise import (
     pairwise_difference,
     pairwise_direction_vertex_dot,
@@ -53,6 +52,15 @@ def _aggregate_holder_distance(values, gamma, eps=1e-3):
     return shaping_function(x2, gamma, eps=eps)
 
 
+def _projected_differences(vertices_a, edges_a, normals_a, vertices_b, edges_b, normals_b):
+    edges = pairwise_concat_objects(edges_a, edges_b)
+    # For min(n · (a - b)), use inward faces of A and outward faces of B.
+    faces = pairwise_concat_objects(-normals_a, normals_b)
+    directions = torch.cat((edges, -edges, faces), dim=2)
+    differences = pairwise_difference(vertices_a, vertices_b)
+    return pairwise_direction_vertex_dot(directions, differences)
+
+
 def holder_distance(
     vertexA: torch.Tensor,
     edgesA: torch.Tensor,
@@ -77,13 +85,13 @@ def holder_distance(
     edgesA : torch.Tensor
         Edge direction vectors of objects in batch A, shape ``(N_A, E_A, 3)``.
     facenormalsA : torch.Tensor
-        Face normal vectors of objects in batch A, shape ``(N_A, F_A, 3)``.
+        Outward face normal vectors of objects in batch A, shape ``(N_A, F_A, 3)``.
     vertexB : torch.Tensor
         Vertices of objects in batch B, shape ``(N_B, V_B, 3)``.
     edgesB : torch.Tensor
         Edge direction vectors of objects in batch B, shape ``(N_B, E_B, 3)``.
     facenormalsB : torch.Tensor
-        Face normal vectors of objects in batch B, shape ``(N_B, F_B, 3)``.
+        Outward face normal vectors of objects in batch B, shape ``(N_B, F_B, 3)``.
     gamma : float
         Positive parameter controlling the differentiability order and the
         sharpness of the Hölder min/max approximation. For integer values,
@@ -110,18 +118,48 @@ def holder_distance(
     For the mathematical definition, see Definition 3.2 in
     https://arxiv.org/abs/2608.07707.
     """
-    edges_AB = pairwise_concat_objects(edgesA, edgesB)
-    edges_AB = torch.cat([edges_AB, -edges_AB], dim=2)
-    facenormals_AB = pairwise_concat_objects(facenormalsA, facenormalsB)
-    vertices_AB = pairwise_difference(vertexA, vertexB)
+    pnv = _projected_differences(vertexA, edgesA, facenormalsA, vertexB, edgesB, facenormalsB)
+    return _aggregate_holder_distance(pnv, gamma, eps=eps)
 
-    normals_AB = torch.cat([edges_AB, facenormals_AB], dim=2)
 
-    pnv = pairwise_direction_vertex_dot(normals_AB, vertices_AB)
+def _holder_geometry_batches(
+    objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
+):
+    shared_poses = objects_b is None and htms_b is None
+    if objects_b is None:
+        objects_b = objects_a
+    if htms_a is None:
+        htms_a = [obj.htm for obj in objects_a]
+    if htms_b is None:
+        htms_b = htms_a if shared_poses else [obj.htm for obj in objects_b]
+    if len(htms_a) != len(objects_a) or len(htms_b) != len(objects_b):
+        raise ValueError("Each object needs one pose")
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(device)
+    poses = htms_a if len(htms_a) else htms_b
+    dtype = poses[0].dtype if len(poses) and isinstance(poses[0], torch.Tensor) else _DEFAULT_DTYPE
 
-    dist = _aggregate_holder_distance(pnv, gamma, eps=eps)
+    def batches(objects, htms):
+        groups = defaultdict(list)
+        for i, (obj, htm) in enumerate(zip(objects, htms)):
+            vertices, edges, normals = extract_VEF(
+                obj, htm, device=device, dtype=dtype, local_cache=local_cache
+            )
+            if is_conservative:
+                edges = edges[:0]
+            signature = (len(vertices), len(edges), len(normals))
+            groups[signature].append((i, vertices, edges, normals))
 
-    return dist
+        result = []
+        for entries in groups.values():
+            indices, vertices, edges, normals = zip(*entries)
+            result.append((indices, torch.stack(vertices), torch.stack(edges), torch.stack(normals)))
+        return result
+
+    groups_a = batches(objects_a, htms_a)
+    groups_b = groups_a if shared_poses else batches(objects_b, htms_b)
+    return groups_a, groups_b, (len(objects_a), len(objects_b)), device, dtype, shared_poses
 
 
 def holder_distance_objects(
@@ -133,6 +171,8 @@ def holder_distance_objects(
     eps=1e-3,
     device=None,
     local_cache=None,
+    *,
+    is_conservative=False,
 ):
     """Compute the Hölder distance between two heterogeneous sets of objects.
 
@@ -145,7 +185,8 @@ def holder_distance_objects(
     htms_a: list
         Custom HTMs for each object in objects_a.
     htms_b: list
-        Custom HTMs for each object in objects_b.
+        Custom HTMs for each object in objects_b. For a self-comparison,
+        an omitted htms_b reuses htms_a.
     gamma : float
         Hölder distance parameter.
     eps : float
@@ -153,72 +194,26 @@ def holder_distance_objects(
     device : torch.device, optional
         Device on which to perform the computation. Defaults to CUDA if available.
 
+    is_conservative : bool, optional
+        Use only the face directions when True. Otherwise also use both
+        signs of each edge direction.
+
     Returns
     -------
     torch.Tensor
         Distance matrix of shape ``(len(objects_a), len(objects_b))``.
     """
-    if objects_b is None:
-        objects_b = objects_a
-
-    if htms_a is None:
-        htms_a = [obj.htm for obj in objects_a]
-
-    if htms_b is None:
-        htms_b = [obj.htm for obj in objects_b]
-
-    if device is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    # Extract components for all objects
-    comp_a = [
-        extract_VEF(obj, htms_a[i], device=device, local_cache=local_cache)
-        for i, obj in enumerate(objects_a)
-    ]
-    ref_dtype = comp_a[0][0].dtype if comp_a else _DEFAULT_DTYPE
-    comp_b = [
-        extract_VEF(obj, htms_b[i], device=device, local_cache=local_cache, dtype=ref_dtype)
-        for i, obj in enumerate(objects_b)
-    ]
-
-    # Group by signature
-    def group_indices(components):
-        groups = defaultdict(list)
-        for i, (v, e, n) in enumerate(components):
-            sig = (v.shape[0], e.shape[0], n.shape[0])
-            groups[sig].append(i)
-        return groups
-
-    groups_a = group_indices(comp_a)
-    groups_b = group_indices(comp_b)
-
-    # Initialize output matrix
-    ref_v = comp_a[0][0] if comp_a else comp_b[0][0]
-    dist = torch.empty(
-        (len(objects_a), len(objects_b)), dtype=ref_v.dtype, device=device
+    groups_a, groups_b, shape, device, dtype, _ = _holder_geometry_batches(
+        objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
     )
-
-    # For every pair of homogeneous groups, compute a block
-    for sig_a, idx_a in groups_a.items():
-        # Stack tensors for group A
-        vA = torch.stack([comp_a[i][0] for i in idx_a]).to(device)
-        eA = torch.stack([comp_a[i][1] for i in idx_a]).to(device)
-        nA = torch.stack([comp_a[i][2] for i in idx_a]).to(device)
-
-        for sig_b, idx_b in groups_b.items():
-            # Stack tensors for group B
-            vB = torch.stack([comp_b[i][0] for i in idx_b]).to(device)
-            eB = torch.stack([comp_b[i][1] for i in idx_b]).to(device)
-            nB = torch.stack([comp_b[i][2] for i in idx_b]).to(device)
-
-            # Compute batched distances for this group pair
-            block = holder_distance(vA, eA, nA, vB, eB, nB, gamma, eps)
-
-            # Fill the corresponding submatrix
-            idx_a_t = torch.tensor(idx_a, device=device)
-            idx_b_t = torch.tensor(idx_b, device=device)
-            dist[idx_a_t[:, None], idx_b_t[None, :]] = block
-
+    dist = torch.empty(shape, dtype=dtype, device=device)
+    for indices_a, v_a, e_a, n_a in groups_a:
+        rows = torch.as_tensor(indices_a, device=device)
+        for indices_b, v_b, e_b, n_b in groups_b:
+            cols = torch.as_tensor(indices_b, device=device)
+            dist[rows[:, None], cols[None, :]] = holder_distance(
+                v_a, e_a, n_a, v_b, e_b, n_b, gamma, eps
+            )
     return dist
 
 
@@ -227,6 +222,7 @@ def holder_distance_objects(
 # -------------------------------------------------------------------- #
 
 
+@torch.inference_mode(False)
 def holder_distance_with_grad(
     vertexA: torch.Tensor,
     edgesA: torch.Tensor,
@@ -259,36 +255,22 @@ def holder_distance_with_grad(
     grad_pnv : torch.Tensor
         Gradient of ``dist.sum()`` with respect to the projected dot
         products ``pnv``. Shape: ``(N_A, N_B, D, V)``, where
-        ``D = E_A + E_B + F_A + F_B`` (after concatenation and duplication)
+        ``D = 2 * (E_A + E_B) + F_A + F_B`` (after concatenation and duplication)
         and ``V = V_A * V_B``.
     """
-    # Convert to double for numerical stability
-    vertexA = vertexA.double()
-    edgesA = edgesA.double()
-    facenormalsA = facenormalsA.double()
-    vertexB = vertexB.double()
-    edgesB = edgesB.double()
-    facenormalsB = facenormalsB.double()
-    # Forward projection without tracking gradients
+    # Compute the projected values in double precision, then differentiate
+    # the reduction independently of the input geometry.
     with torch.no_grad():
-        edges_AB = pairwise_concat_objects(edgesA, edgesB)
-        edges_AB = torch.cat([edges_AB, -edges_AB], dim=2)
-        facenormals_AB = pairwise_concat_objects(facenormalsA, facenormalsB)
-        vertices_AB = pairwise_difference(vertexA, vertexB)
-        normals_AB = torch.cat([edges_AB, facenormals_AB], dim=2)
-        pnv = pairwise_direction_vertex_dot(normals_AB, vertices_AB)
-
-    # Detach and create a leaf tensor for gradient computation
-    pnv_leaf = pnv.detach().requires_grad_(True)
-
-    # Compute distances
-    dist = _aggregate_holder_distance(pnv_leaf, gamma, eps)
-
-    # Backward on the sum of distances
-    loss = dist.sum() if reduce_fn is None else reduce_fn(dist)
-    loss.backward()
-
-    return dist.detach(), pnv_leaf.grad
+        pnv = _projected_differences(
+            vertexA.double(), edgesA.double(), facenormalsA.double(),
+            vertexB.double(), edgesB.double(), facenormalsB.double(),
+        )
+    with torch.enable_grad():
+        leaf = pnv.requires_grad_(True)
+        dist = _aggregate_holder_distance(leaf, gamma, eps)
+        loss = dist.sum() if reduce_fn is None else reduce_fn(dist)
+        (gradient,) = torch.autograd.grad(loss, leaf)
+    return dist.detach(), gradient
 
 
 def se3_generators(dtype=_DEFAULT_DTYPE, device=None):
@@ -411,6 +393,8 @@ def holder_distance_objects_with_grad(
     device=None,
     reduce_fn=None,
     local_cache=None,
+    *,
+    is_conservative=False,
 ):
     """
     Compute Hölder distances and pose gradients for heterogeneous object sets.
@@ -429,13 +413,18 @@ def holder_distance_objects_with_grad(
     htms_a: list
         Custom HTMs for each object in objects_a.
     htms_b: list
-        Custom HTMs for each object in objects_b.
+        Custom HTMs for each object in objects_b. For a self-comparison,
+        an omitted htms_b reuses htms_a.
     gamma : float, default 2.0
         Hölder parameter.
     eps : float, default 1e-3
         Numerical smoothing.
     device : torch.device, optional
         Device for tensors. If `None`, uses CUDA if available, else CPU.
+
+    is_conservative : bool, optional
+        Use only the face directions when True. Otherwise also use both
+        signs of each edge direction.
 
     Returns
     -------
@@ -446,163 +435,47 @@ def holder_distance_objects_with_grad(
         'grad_HB' : (N_B, 6) – gradient w.r.t. pose of each object in B.
         Gradient vector order: [v_x, v_y, v_z, ω_x, ω_y, ω_z]
         (linear velocity first, angular velocity second).
-        If `objects_b is None`, `grad_HB` equals `grad_HA`.
+        When objects_b and htms_b are omitted, both entries contain the
+        total derivative with respect to the shared poses.
     """
 
-    if objects_b is None:
-        objects_b = objects_a
+    groups_a, groups_b, shape, device, dtype, shared_poses = _holder_geometry_batches(
+        objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
+    )
+    dist = torch.empty(shape, dtype=dtype, device=device)
+    grad_a = torch.zeros((shape[0], 6), dtype=dtype, device=device)
+    grad_b = torch.zeros((shape[1], 6), dtype=dtype, device=device)
+    generators = se3_generators(dtype=torch.float64, device=device)
 
-    if htms_a is None:
-        htms_a = [obj.htm for obj in objects_a]
-
-    if htms_b is None:
-        htms_b = [obj.htm for obj in objects_b]
-
-    if device is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    # Extract components (vertices, edges, face normals)
-    comp_a = [
-        extract_VEF(obj, htms_a[i], device=device, local_cache=local_cache)
-        for i, obj in enumerate(objects_a)
-    ]
-    ref_dtype = comp_a[0][0].dtype if comp_a else _DEFAULT_DTYPE
-
-    comp_b = [
-        extract_VEF(obj, htms_b[i], device=device, local_cache=local_cache, dtype=ref_dtype)
-        for i, obj in enumerate(objects_b)
-    ]
-
-    # Group by signature
-    def group_indices(components):
-        groups = defaultdict(list)
-        for i, (v, e, n) in enumerate(components):
-            sig = (v.shape[0], e.shape[0], n.shape[0])
-            groups[sig].append(i)
-        return groups
-
-    groups_a = group_indices(comp_a)
-    groups_b = group_indices(comp_b)
-
-    N_A = len(objects_a)
-    N_B = len(objects_b)
-    ref_v = comp_a[0][0] if comp_a else comp_b[0][0]
-    dist = torch.empty((N_A, N_B), dtype=ref_v.dtype, device=device)
-    grad_HA = torch.zeros(N_A, 6, dtype=ref_v.dtype, device=device)
-    grad_HB = torch.zeros(N_B, 6, dtype=ref_v.dtype, device=device)
-
-    for sig_a, idx_a in groups_a.items():
-        # Stack geometry for the whole group
-        vA = torch.stack([comp_a[i][0] for i in idx_a]).to(device)  # (nA, V_A, 3)
-        eA = torch.stack([comp_a[i][1] for i in idx_a]).to(device)  # (nA, E_A, 3)
-        nA = torch.stack([comp_a[i][2] for i in idx_a]).to(device)  # (nA, F_A, 3)
-
-        for sig_b, idx_b in groups_b.items():
-            vB = torch.stack([comp_b[i][0] for i in idx_b]).to(device)
-            eB = torch.stack([comp_b[i][1] for i in idx_b]).to(device)
-            nB = torch.stack([comp_b[i][2] for i in idx_b]).to(device)
-
-            # Compute block distances and pnv gradient (w.r.t. pnv)
-            block_dist, block_grad = holder_distance_with_grad(
-                vA, eA, nA, vB, eB, nB, gamma, eps, reduce_fn=reduce_fn
-            )  # block_dist: (len(idx_a), len(idx_b)), block_grad: (len(idx_a), len(idx_b), D, V)
-
-            # Dimensions
-            nA_local, V_A, _ = vA.shape
-            nB_local, V_B, _ = vB.shape
-            E_A = eA.shape[1]
-            E_B = eB.shape[1]
-            F_A = nA.shape[1]
-            F_B = nB.shape[1]
-            D = block_grad.shape[2]  # = 2*E_A + 2*E_B + F_A + F_B
-            V = block_grad.shape[3]  # should equal V_A * V_B
-
-            # Fill distance block
-            dist[np.ix_(idx_a, idx_b)] = block_dist.detach()
-
-            # Loop over each pair in the block to compute pose gradients
-            for i_local, i_global in enumerate(idx_a):
-                for j_local, j_global in enumerate(idx_b):
-                    # Extract geometry for this pair
-                    vertices_i = vA[i_local]  # (V_A, 3)
-                    edges_i = eA[i_local]  # (E_A, 3)
-                    normals_i = nA[i_local]  # (F_A, 3)
-
-                    vertices_j = vB[j_local]  # (V_B, 3)
-                    edges_j = eB[j_local]  # (E_B, 3)
-                    normals_j = nB[j_local]  # (F_B, 3)
-
-                    # Directions from A and B (positive edges + normals)
-                    dirs_A = torch.cat([edges_i, normals_i], dim=0)  # (E_A + F_A, 3)
-                    dirs_B = torch.cat([edges_j, normals_j], dim=0)  # (E_B + F_B, 3)
-
-                    # Compute L-operator gradients for this pair
-                    pnv_grads = pnv_grad_SE3(
-                        normals_A=dirs_A,
-                        vertices_A=vertices_i,
-                        normals_B=dirs_B,
-                        vertices_B=vertices_j,
+    for indices_a, v_a, e_a, n_a in groups_a:
+        rows = torch.as_tensor(indices_a, device=device)
+        directions_a = torch.cat((e_a, -n_a), dim=1).double()
+        for indices_b, v_b, e_b, n_b in groups_b:
+            cols = torch.as_tensor(indices_b, device=device)
+            directions_b = torch.cat((e_b, n_b), dim=1).double()
+            block, weights = holder_distance_with_grad(
+                v_a, e_a, n_a, v_b, e_b, n_b, gamma, eps, reduce_fn=reduce_fn
+            )
+            dist[rows[:, None], cols[None, :]] = block.to(dtype)
+            for i, row in enumerate(indices_a):
+                for j, col in enumerate(indices_b):
+                    derivatives = pnv_grad_SE3(
+                        directions_a[i], v_a[i], directions_b[j], v_b[j], generators
                     )
-
-                    # Gradients for positive directions (shape: (num_dirs, V_A, V_B, 6))
-                    pos_nA_grad_HA = pnv_grads["nA_grad_HA"]  # (E_A+F_A, V_A, V_B, 6)
-                    pos_nA_grad_HB = pnv_grads["nA_grad_HB"]
-                    pos_nB_grad_HA = pnv_grads["nB_grad_HA"]  # (E_B+F_B, V_A, V_B, 6)
-                    pos_nB_grad_HB = pnv_grads["nB_grad_HB"]
-
-                    # Build full gradient tensors for this pair w.r.t. H_A and H_B
-                    pair_grad_HA = torch.zeros(
-                        D, V_A, V_B, 6, device=device, dtype=ref_v.dtype
+                    edges_a, faces_a = derivatives["nA_grad_HA"].split(
+                        (e_a.shape[1], n_a.shape[1]), dim=0
                     )
-                    pair_grad_HB = torch.zeros(
-                        D, V_A, V_B, 6, device=device, dtype=ref_v.dtype
+                    edges_b, faces_b = derivatives["nB_grad_HA"].split(
+                        (e_b.shape[1], n_b.shape[1]), dim=0
                     )
+                    # Match the order in _projected_differences.
+                    jacobian_a = torch.cat((edges_a, edges_b, -edges_a, -edges_b, faces_a, faces_b))
+                    pair_weights = weights[i, j].reshape(jacobian_a.shape[:-1])
+                    contribution = torch.einsum("dab,dabk->k", pair_weights, jacobian_a)
+                    grad_a[row] += contribution
+                    # A common left perturbation leaves the distance invariant.
+                    grad_b[col] -= contribution
 
-                    # Positive edges of A
-                    pair_grad_HA[:E_A] = pos_nA_grad_HA[:E_A]
-                    pair_grad_HB[:E_A] = pos_nA_grad_HB[:E_A]
-
-                    # Positive edges of B
-                    pair_grad_HA[E_A : E_A + E_B] = pos_nB_grad_HA[:E_B]
-                    pair_grad_HB[E_A : E_A + E_B] = pos_nB_grad_HB[:E_B]
-
-                    # Negative edges of A (negated)
-                    pair_grad_HA[E_A + E_B : 2 * E_A + E_B] = -pos_nA_grad_HA[:E_A]
-                    pair_grad_HB[E_A + E_B : 2 * E_A + E_B] = -pos_nA_grad_HB[:E_A]
-
-                    # Negative edges of B (negated)
-                    pair_grad_HA[2 * E_A + E_B : 2 * E_A + 2 * E_B] = -pos_nB_grad_HA[
-                        :E_B
-                    ]
-                    pair_grad_HB[2 * E_A + E_B : 2 * E_A + 2 * E_B] = -pos_nB_grad_HB[
-                        :E_B
-                    ]
-
-                    # Normals of A
-                    pair_grad_HA[2 * E_A + 2 * E_B : 2 * E_A + 2 * E_B + F_A] = (
-                        pos_nA_grad_HA[E_A:]
-                    )
-                    pair_grad_HB[2 * E_A + 2 * E_B : 2 * E_A + 2 * E_B + F_A] = (
-                        pos_nA_grad_HB[E_A:]
-                    )
-
-                    # Normals of B
-                    pair_grad_HA[2 * E_A + 2 * E_B + F_A : D] = pos_nB_grad_HA[E_B:]
-                    pair_grad_HB[2 * E_A + 2 * E_B + F_A : D] = pos_nB_grad_HB[E_B:]
-
-                    # Reshape the pnv gradient for this pair to (D, V_A, V_B)
-                    grad_pnv_ij = block_grad[i_local, j_local].reshape(D, V_A, V_B)
-
-                    # Compute contribution to pose gradients
-                    grad_HA_contrib = torch.einsum(
-                        "dab,dabk->k", grad_pnv_ij, pair_grad_HA
-                    )
-                    grad_HB_contrib = torch.einsum(
-                        "dab,dabk->k", grad_pnv_ij, pair_grad_HB
-                    )
-
-                    # Accumulate
-                    grad_HA[i_global] += grad_HA_contrib
-                    grad_HB[j_global] += grad_HB_contrib
-
-    return dist, {"grad_HA": grad_HA, "grad_HB": grad_HB}
+    if shared_poses:
+        grad_a = grad_b = grad_a + grad_b
+    return dist, {"grad_HA": grad_a, "grad_HB": grad_b}
