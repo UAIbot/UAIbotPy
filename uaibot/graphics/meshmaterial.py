@@ -1,9 +1,11 @@
 import numpy as np
 from uaibot.utils import *
+from uaibot.utils.types import register_uaibot_type
 from uaibot.graphics.texture import *
 from uaibot.utils import *
 from .texture import *
 
+@register_uaibot_type
 class MeshMaterial:
     """
     A class that contains a Mesh Material for applying into objects.

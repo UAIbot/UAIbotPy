@@ -1,10 +1,12 @@
 from uaibot.utils import *
+from uaibot.utils.types import register_uaibot_type
 from uaibot.graphics.meshmaterial import *
 import numpy as np
 from uaibot.utils.types import HTMatrix, Matrix, Vector, SimObject
 
 
 
+@register_uaibot_type
 class Model3D:
     """
    A class that represents a 3d model of an object.

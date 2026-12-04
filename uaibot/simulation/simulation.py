@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from uaibot.utils.types import SimObject, HtmlDiv
+from uaibot.utils.types import register_uaibot_type
 from uaibot.utils import (
     is_a_number,
     is_a_color,
@@ -38,6 +39,7 @@ import tempfile
 
 __all__ = ["Simulation"]
 
+@register_uaibot_type
 class Simulation:
     """
   A simulation variable.

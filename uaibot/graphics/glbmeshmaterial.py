@@ -1,8 +1,10 @@
 import numpy as np
 from uaibot.utils import *
+from uaibot.utils.types import register_uaibot_type
 from uaibot.graphics.texture import *
 
 
+@register_uaibot_type
 class GLBMeshMaterial:
     """
     Mesh Material loaded from a GLB file.

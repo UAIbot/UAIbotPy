@@ -1,6 +1,8 @@
 from uaibot.utils import *
+from uaibot.utils.types import register_uaibot_type
 from typing import Optional, Tuple, List
 
+@register_uaibot_type
 class Texture:
     """
   Texture to be applied in a Mesh Material.
