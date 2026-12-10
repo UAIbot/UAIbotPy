@@ -1,6 +1,5 @@
 import torch
 import numpy as np
-from scipy.optimize import linprog
 from scipy.spatial import HalfspaceIntersection
 from uaibot.simobjects import Box, ConvexPolytope
 
@@ -42,6 +41,54 @@ def _to_numpy_cpu(x):
     return np.asarray(x)
 
 
+def pairwise_edge_cross_directions(edges_a, edges_b, eta_cross=-1.0):
+    r"""Return cross-product directions before adding their negatives.
+
+    The inputs contain unit edge vectors of shape ``(N_A, E_A, 3)`` and
+    ``(N_B, E_B, 3)``. For each edge pair ``u, v``, let ``c = u × v``.
+    A positive ``eta_cross`` produces the two directions
+    ``(c + eta_cross * w) / sqrt(||c + eta_cross * w||² + eta_cross²)``
+    for ``w`` equal to ``u`` and ``v``. At zero, each pair contributes the
+    normalized cross product, with zero marking parallel edges.
+
+    The result has shape ``(N_A, N_B, D, 3)``, where ``D`` is ``E_A * E_B``
+    at zero and twice that for a positive regularization parameter. A negative
+    parameter returns an empty direction dimension.
+    """
+    if eta_cross < 0.0:
+        return edges_a.new_empty((len(edges_a), len(edges_b), 0, 3))
+
+    dtype = edges_a.dtype
+    if dtype in (torch.float16, torch.bfloat16):
+        edges_a = edges_a.float()
+        edges_b = edges_b.float()
+
+    u = edges_a[:, None, :, None, :]
+    v = edges_b[None, :, None, :, :]
+    cross = torch.linalg.cross(u, v)
+
+    if eta_cross == 0.0:
+        norm = torch.linalg.vector_norm(cross, dim=-1, keepdim=True)
+        normalized = cross / torch.where(norm > 0, norm, 1.0)
+        return normalized.flatten(2, 3).to(dtype)
+
+    # Divide both terms by a common scale to avoid squaring a large eta.
+    scale = max(1.0, eta_cross)
+    cross = cross / scale
+    eta = eta_cross / scale
+    tilted_a = cross + eta * u
+    tilted_b = cross + eta * v
+    normalized_a = (
+        tilted_a / (tilted_a.square().sum(dim=-1, keepdim=True) + eta**2).sqrt()
+    )
+    normalized_b = (
+        tilted_b / (tilted_b.square().sum(dim=-1, keepdim=True) + eta**2).sqrt()
+    )
+    return torch.cat(
+        (normalized_a.flatten(2, 3), normalized_b.flatten(2, 3)), dim=2
+    ).to(dtype)
+
+
 # --------------------------------------------------------------------------
 # Cacheable local-frame geometry (numpy only — HalfspaceIntersection is not
 # differentiable and does not depend on htm, only on A, b)
@@ -49,51 +96,35 @@ def _to_numpy_cpu(x):
 
 
 def _local_geometry_polytope(A_np, b_np, rtol=1e-8):
-    norms = np.linalg.norm(A_np, axis=1)
-    nonzero = norms > 0
-    A_np = A_np[nonzero] / norms[nonzero, None]
-    b_np = b_np[nonzero] / norms[nonzero]
-    interior = np.zeros(3)
-    if np.any(b_np <= 0):
-        # Find the center of an inscribed ball, including for off-center
-        # polyhedra and the default pyramid whose origin is on a face.
-        result = linprog(
-            [0, 0, 0, -1],
-            A_ub=np.column_stack((A_np, np.ones(len(A_np)))),
-            b_ub=b_np,
-            bounds=[(None, None)] * 3 + [(0, None)],
-            method="highs",
-        )
-        if not result.success or result.x[3] <= 0:
-            raise ValueError("Hölder distance needs a bounded polytope with nonempty interior")
-        interior = result.x[:3]
-
-    halfspaces = np.column_stack((A_np, -b_np))
-    hs = HalfspaceIntersection(halfspaces, interior)
+    halfspaces = np.hstack([A_np, -b_np.reshape(-1, 1)])
+    hs = HalfspaceIntersection(halfspaces, np.zeros(3))
     local_verts = np.unique(hs.intersections.round(decimals=10), axis=0)
-    on_face = np.abs(local_verts @ A_np.T - b_np) <= rtol
-    facets = []
-    normals = []
-    for mask, normal in zip(on_face.T, A_np):
-        face = local_verts[mask]
-        if len(face) < 3 or any(np.array_equal(mask, facet) for facet in facets):
-            continue
-        offsets = face[1:] - face[0]
-        tangent = offsets[0] / np.linalg.norm(offsets[0])
-        non_collinear = np.linalg.norm(np.cross(tangent, offsets[1:]), axis=1)
-        if np.any(non_collinear > rtol * np.linalg.norm(offsets[1:], axis=1)):
-            facets.append(mask)
-            normals.append(normal)
 
-    on_facet = np.asarray(facets, dtype=bool).reshape(-1, len(local_verts)).T
+    nv, nf = local_verts.shape[0], A_np.shape[0]
+
+    edge_indices = []
+    for i in range(nv):
+        vi = local_verts[i]
+        for j in range(i + 1, nv):
+            vj = local_verts[j]
+            common = 0
+            for k in range(nf):
+                on_i = abs(np.dot(A_np[k], vi) - b_np[k]) <= rtol
+                on_j = abs(np.dot(A_np[k], vj) - b_np[k]) <= rtol
+                if on_i and on_j:
+                    common += 1
+            if common >= 2:
+                edge_indices.append((i, j))
+
     local_edges = []
-    for i, vi in enumerate(local_verts):
-        for j in range(i + 1, len(local_verts)):
-            if np.count_nonzero(on_facet[i] & on_facet[j]) >= 2:
-                edge = local_verts[j] - vi
-                local_edges.append(edge / np.linalg.norm(edge))
+    for i, j in edge_indices:
+        vec = local_verts[j] - local_verts[i]
+        n = np.linalg.norm(vec)
+        if n > rtol:
+            local_edges.append(vec / n)
+    local_edges = np.array(local_edges) if local_edges else np.empty((0, 3))
 
-    return local_verts, np.asarray(local_edges).reshape(-1, 3), np.asarray(normals).reshape(-1, 3)
+    return local_verts, local_edges, A_np
 
 
 def _local_geometry_platonic(A_np, b_np, rtol=1e-5):
@@ -263,10 +294,10 @@ def extract_VEF(obj, htm=None, device=None, dtype=None, local_cache=None):
         Falls back to ``obj.htm`` when omitted.
     device, dtype : optional overrides
         Defaults to ``htm.device`` / ``htm.dtype`` if ``htm`` is a tensor,
-        else CUDA-if-available / float32.
+        else CUDA-if-available / float64.
     local_cache : dict, optional
         If supplied, memoises the local-frame HalfspaceIntersection result
-        per ``(A, b, rtol)``. Pass the same dict across calls
+        per ``(A_local, b_local, rtol)``. Pass the same dict across calls
         to skip recomputation when only ``htm`` varies (critical for the
         autograd-Hessian path).
     """
@@ -286,9 +317,8 @@ def extract_VEF(obj, htm=None, device=None, dtype=None, local_cache=None):
     elif isinstance(obj, ConvexPolytope):
         return get_VEF_from_polytope(
             htm,
-            # A and b are the body-frame inequalities used by projection.
-            obj.A,
-            obj.b,
+            obj.A_local,
+            obj.b_local,
             device=device,
             dtype=dtype,
             local_cache=local_cache,

@@ -10,7 +10,7 @@ from uaibot.gpu.functional import (
     shaping_function,
 )
 from collections import defaultdict
-from uaibot.gpu.geometry import extract_VEF
+from uaibot.gpu.geometry import extract_VEF, pairwise_edge_cross_directions
 
 _DEFAULT_DTYPE = torch.float32
 # -------------------------------------------------------------------- #
@@ -18,7 +18,7 @@ _DEFAULT_DTYPE = torch.float32
 # -------------------------------------------------------------------- #
 
 
-def _aggregate_holder_distance(values, gamma, eps=1e-3):
+def _aggregate_holder_distance(values, gamma, eps=1e-3, active_directions=None):
     r"""Aggregate distances using Hölder min/max operations.
 
     This function applies the final aggregation steps of the Hölder
@@ -35,6 +35,9 @@ def _aggregate_holder_distance(values, gamma, eps=1e-3):
         of the aggregation.
     eps : float, optional
         Small positive value used for numerical smoothing. Default is 1e-3.
+    active_directions : torch.Tensor, optional
+        Boolean mask for directions. Inactive directions have no effect on
+        the outer Hölder maximum.
 
     Returns
     -------
@@ -44,21 +47,32 @@ def _aggregate_holder_distance(values, gamma, eps=1e-3):
     # Group vertices
     x1 = holder_min(values, gamma, dim=3, eps=eps)  # (O1, O2, N)
 
-    # Group normals
-    x2 = holder_max(
-        shaping_function(x1, gamma, eps=eps), gamma, dim=2, eps=eps
-    )  # (O1, O2)
+    # Group normals, omitting parallel edge pairs in the normalized variant.
+    scores = shaping_function(x1, gamma, eps=eps)
+    if active_directions is not None:
+        scores = scores.masked_fill(~active_directions, -torch.inf)
+    x2 = holder_max(scores, gamma, dim=2, eps=eps)  # (O1, O2)
 
     return shaping_function(x2, gamma, eps=eps)
 
 
-def _projected_differences(vertices_a, edges_a, normals_a, vertices_b, edges_b, normals_b):
+def _holder_directions(edges_a, normals_a, edges_b, normals_b, eta_cross):
     edges = pairwise_concat_objects(edges_a, edges_b)
-    # For min(n · (a - b)), use inward faces of A and outward faces of B.
-    faces = pairwise_concat_objects(-normals_a, normals_b)
-    directions = torch.cat((edges, -edges, faces), dim=2)
+    faces = pairwise_concat_objects(normals_a, normals_b)
+    if eta_cross < 0.0:
+        return torch.cat((edges, -edges, faces), dim=2)
+
+    cross = pairwise_edge_cross_directions(edges_a, edges_b, eta_cross)
+    return torch.cat((edges, -edges, faces, cross, -cross), dim=2)
+
+
+def _projected_differences(
+    vertices_a, edges_a, normals_a, vertices_b, edges_b, normals_b, eta_cross
+):
+    directions = _holder_directions(edges_a, normals_a, edges_b, normals_b, eta_cross)
     differences = pairwise_difference(vertices_a, vertices_b)
-    return pairwise_direction_vertex_dot(directions, differences)
+    active_directions = directions.ne(0).any(dim=-1) if eta_cross == 0.0 else None
+    return pairwise_direction_vertex_dot(directions, differences), active_directions
 
 
 def holder_distance(
@@ -70,6 +84,7 @@ def holder_distance(
     facenormalsB: torch.Tensor,
     gamma: float,
     eps: float = 1e-3,
+    eta_cross: float = -1.0,
 ) -> torch.Tensor:
     r"""Compute the Hölder distance between two batches of convex
     polyhedra.
@@ -85,13 +100,13 @@ def holder_distance(
     edgesA : torch.Tensor
         Edge direction vectors of objects in batch A, shape ``(N_A, E_A, 3)``.
     facenormalsA : torch.Tensor
-        Outward face normal vectors of objects in batch A, shape ``(N_A, F_A, 3)``.
+        Face normal vectors of objects in batch A, shape ``(N_A, F_A, 3)``.
     vertexB : torch.Tensor
         Vertices of objects in batch B, shape ``(N_B, V_B, 3)``.
     edgesB : torch.Tensor
         Edge direction vectors of objects in batch B, shape ``(N_B, E_B, 3)``.
     facenormalsB : torch.Tensor
-        Outward face normal vectors of objects in batch B, shape ``(N_B, F_B, 3)``.
+        Face normal vectors of objects in batch B, shape ``(N_B, F_B, 3)``.
     gamma : float
         Positive parameter controlling the differentiability order and the
         sharpness of the Hölder min/max approximation. For integer values,
@@ -102,6 +117,11 @@ def holder_distance(
         min/max aggregations to avoid numerical issues. Smaller values
         approximate the true distance more closely but can increase
         gradient magnitudes. Default is 1e-3.
+    eta_cross : float, optional
+        Negative values select the original edge and face directions (default
+        -1). Positive values also add the regularized edge cross products in
+        both signs. Zero adds normalized nonparallel cross products and is
+        intended for comparisons where smoothness at parallel edges is irrelevant.
 
     Returns
     -------
@@ -118,48 +138,10 @@ def holder_distance(
     For the mathematical definition, see Definition 3.2 in
     https://arxiv.org/abs/2608.07707.
     """
-    pnv = _projected_differences(vertexA, edgesA, facenormalsA, vertexB, edgesB, facenormalsB)
-    return _aggregate_holder_distance(pnv, gamma, eps=eps)
-
-
-def _holder_geometry_batches(
-    objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
-):
-    shared_poses = objects_b is None and htms_b is None
-    if objects_b is None:
-        objects_b = objects_a
-    if htms_a is None:
-        htms_a = [obj.htm for obj in objects_a]
-    if htms_b is None:
-        htms_b = htms_a if shared_poses else [obj.htm for obj in objects_b]
-    if len(htms_a) != len(objects_a) or len(htms_b) != len(objects_b):
-        raise ValueError("Each object needs one pose")
-    if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(device)
-    poses = htms_a if len(htms_a) else htms_b
-    dtype = poses[0].dtype if len(poses) and isinstance(poses[0], torch.Tensor) else _DEFAULT_DTYPE
-
-    def batches(objects, htms):
-        groups = defaultdict(list)
-        for i, (obj, htm) in enumerate(zip(objects, htms)):
-            vertices, edges, normals = extract_VEF(
-                obj, htm, device=device, dtype=dtype, local_cache=local_cache
-            )
-            if is_conservative:
-                edges = edges[:0]
-            signature = (len(vertices), len(edges), len(normals))
-            groups[signature].append((i, vertices, edges, normals))
-
-        result = []
-        for entries in groups.values():
-            indices, vertices, edges, normals = zip(*entries)
-            result.append((indices, torch.stack(vertices), torch.stack(edges), torch.stack(normals)))
-        return result
-
-    groups_a = batches(objects_a, htms_a)
-    groups_b = groups_a if shared_poses else batches(objects_b, htms_b)
-    return groups_a, groups_b, (len(objects_a), len(objects_b)), device, dtype, shared_poses
+    pnv, active_directions = _projected_differences(
+        vertexA, edgesA, facenormalsA, vertexB, edgesB, facenormalsB, eta_cross
+    )
+    return _aggregate_holder_distance(pnv, gamma, eps, active_directions)
 
 
 def holder_distance_objects(
@@ -171,8 +153,7 @@ def holder_distance_objects(
     eps=1e-3,
     device=None,
     local_cache=None,
-    *,
-    is_conservative=False,
+    eta_cross=-1.0,
 ):
     """Compute the Hölder distance between two heterogeneous sets of objects.
 
@@ -185,35 +166,84 @@ def holder_distance_objects(
     htms_a: list
         Custom HTMs for each object in objects_a.
     htms_b: list
-        Custom HTMs for each object in objects_b. For a self-comparison,
-        an omitted htms_b reuses htms_a.
+        Custom HTMs for each object in objects_b.
     gamma : float
         Hölder distance parameter.
     eps : float
         Numerical smoothing parameter.
     device : torch.device, optional
         Device on which to perform the computation. Defaults to CUDA if available.
-
-    is_conservative : bool, optional
-        Use only the face directions when True. Otherwise also use both
-        signs of each edge direction.
+    eta_cross : float, optional
+        Cross-product regularization as in ``holder_distance``. Defaults to -1.
 
     Returns
     -------
     torch.Tensor
         Distance matrix of shape ``(len(objects_a), len(objects_b))``.
     """
-    groups_a, groups_b, shape, device, dtype, _ = _holder_geometry_batches(
-        objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
+    if objects_b is None:
+        objects_b = objects_a
+
+    if htms_a is None:
+        htms_a = [obj.htm for obj in objects_a]
+
+    if htms_b is None:
+        htms_b = [obj.htm for obj in objects_b]
+
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # Extract components for all objects
+    comp_a = [
+        extract_VEF(obj, htms_a[i], device=device, local_cache=local_cache)
+        for i, obj in enumerate(objects_a)
+    ]
+    ref_dtype = comp_a[0][0].dtype if comp_a else _DEFAULT_DTYPE
+    comp_b = [
+        extract_VEF(
+            obj, htms_b[i], device=device, local_cache=local_cache, dtype=ref_dtype
+        )
+        for i, obj in enumerate(objects_b)
+    ]
+
+    # Group by signature
+    def group_indices(components):
+        groups = defaultdict(list)
+        for i, (v, e, n) in enumerate(components):
+            sig = (v.shape[0], e.shape[0], n.shape[0])
+            groups[sig].append(i)
+        return groups
+
+    groups_a = group_indices(comp_a)
+    groups_b = group_indices(comp_b)
+
+    # Initialize output matrix
+    ref_v = comp_a[0][0] if comp_a else comp_b[0][0]
+    dist = torch.empty(
+        (len(objects_a), len(objects_b)), dtype=ref_v.dtype, device=device
     )
-    dist = torch.empty(shape, dtype=dtype, device=device)
-    for indices_a, v_a, e_a, n_a in groups_a:
-        rows = torch.as_tensor(indices_a, device=device)
-        for indices_b, v_b, e_b, n_b in groups_b:
-            cols = torch.as_tensor(indices_b, device=device)
-            dist[rows[:, None], cols[None, :]] = holder_distance(
-                v_a, e_a, n_a, v_b, e_b, n_b, gamma, eps
-            )
+
+    # For every pair of homogeneous groups, compute a block
+    for sig_a, idx_a in groups_a.items():
+        # Stack tensors for group A
+        vA = torch.stack([comp_a[i][0] for i in idx_a]).to(device)
+        eA = torch.stack([comp_a[i][1] for i in idx_a]).to(device)
+        nA = torch.stack([comp_a[i][2] for i in idx_a]).to(device)
+
+        for sig_b, idx_b in groups_b.items():
+            # Stack tensors for group B
+            vB = torch.stack([comp_b[i][0] for i in idx_b]).to(device)
+            eB = torch.stack([comp_b[i][1] for i in idx_b]).to(device)
+            nB = torch.stack([comp_b[i][2] for i in idx_b]).to(device)
+
+            # Compute batched distances for this group pair
+            block = holder_distance(vA, eA, nA, vB, eB, nB, gamma, eps, eta_cross)
+
+            # Fill the corresponding submatrix
+            idx_a_t = torch.tensor(idx_a, device=device)
+            idx_b_t = torch.tensor(idx_b, device=device)
+            dist[idx_a_t[:, None], idx_b_t[None, :]] = block
+
     return dist
 
 
@@ -222,7 +252,6 @@ def holder_distance_objects(
 # -------------------------------------------------------------------- #
 
 
-@torch.inference_mode(False)
 def holder_distance_with_grad(
     vertexA: torch.Tensor,
     edgesA: torch.Tensor,
@@ -233,6 +262,7 @@ def holder_distance_with_grad(
     gamma: float,
     eps: float,
     reduce_fn=None,
+    eta_cross: float = -1.0,
 ):
     """Compute the Hölder distance between two batches of convex polyhedra,
     and the gradient of the sum of all distances with respect to the
@@ -247,6 +277,8 @@ def holder_distance_with_grad(
         Hölder parameter.
     eps : float
         Numerical smoothing.
+    eta_cross : float, optional
+        Cross-product regularization as in ``holder_distance``. Defaults to -1.
 
     Returns
     -------
@@ -255,21 +287,27 @@ def holder_distance_with_grad(
     grad_pnv : torch.Tensor
         Gradient of ``dist.sum()`` with respect to the projected dot
         products ``pnv``. Shape: ``(N_A, N_B, D, V)``, where
-        ``D = 2 * (E_A + E_B) + F_A + F_B`` (after concatenation and duplication)
-        and ``V = V_A * V_B``.
+        ``D = 2 * (E_A + E_B) + F_A + F_B`` before adding the optional
+        cross-product directions, and ``V = V_A * V_B``.
     """
-    # Compute the projected values in double precision, then differentiate
-    # the reduction independently of the input geometry.
+    # Forward projection without tracking gradients
     with torch.no_grad():
-        pnv = _projected_differences(
-            vertexA.double(), edgesA.double(), facenormalsA.double(),
-            vertexB.double(), edgesB.double(), facenormalsB.double(),
+        pnv, active_directions = _projected_differences(
+            vertexA.double(),
+            edgesA.double(),
+            facenormalsA.double(),
+            vertexB.double(),
+            edgesB.double(),
+            facenormalsB.double(),
+            eta_cross,
         )
+
     with torch.enable_grad():
-        leaf = pnv.requires_grad_(True)
-        dist = _aggregate_holder_distance(leaf, gamma, eps)
+        pnv_leaf = pnv.requires_grad_(True)
+        dist = _aggregate_holder_distance(pnv_leaf, gamma, eps, active_directions)
         loss = dist.sum() if reduce_fn is None else reduce_fn(dist)
-        (gradient,) = torch.autograd.grad(loss, leaf)
+        (gradient,) = torch.autograd.grad(loss, pnv_leaf)
+
     return dist.detach(), gradient
 
 
@@ -383,6 +421,18 @@ def pnv_grad_SE3(normals_A, vertices_A, normals_B, vertices_B, S=None):
     }
 
 
+def _left_perturbed_geometry(vertices, edges, normals, twist, generators):
+    # The first derivative of exp(hat(twist)) at zero is hat(twist).
+    delta = (twist @ generators.flatten(1)).reshape(-1, 4, 4)
+    rotation = delta[:, :3, :3].transpose(-2, -1)
+    translation = delta[:, None, :3, 3]
+    return (
+        vertices + vertices @ rotation + translation,
+        edges + edges @ rotation,
+        normals + normals @ rotation,
+    )
+
+
 def holder_distance_objects_with_grad(
     objects_a,
     objects_b=None,
@@ -393,89 +443,105 @@ def holder_distance_objects_with_grad(
     device=None,
     reduce_fn=None,
     local_cache=None,
-    *,
-    is_conservative=False,
+    eta_cross=-1.0,
 ):
     """
     Compute Hölder distances and pose gradients for heterogeneous object sets.
 
     Distances are computed between all objects in `objects_a` and `objects_b`
     (or between objects in `objects_a` if `objects_b` is `None`). Gradients
-    are returned for the sum of all distances with respect to left‑perturbations
-    of the SE(3) poses.
+    are returned for the sum of all distances with respect to left
+    perturbations of the SE(3) poses.
 
     Parameters
     ----------
     objects_a : list
         Objects (e.g., `ub.Box`) in batch A.
     objects_b : list, optional
-        Objects in batch B. If `None`, uses `objects_a` (self‑comparison).
+        Objects in batch B. If `None`, uses `objects_a` (self-comparison).
     htms_a: list
         Custom HTMs for each object in objects_a.
     htms_b: list
-        Custom HTMs for each object in objects_b. For a self-comparison,
-        an omitted htms_b reuses htms_a.
+        Custom HTMs for each object in objects_b.
     gamma : float, default 2.0
         Hölder parameter.
     eps : float, default 1e-3
         Numerical smoothing.
     device : torch.device, optional
         Device for tensors. If `None`, uses CUDA if available, else CPU.
-
-    is_conservative : bool, optional
-        Use only the face directions when True. Otherwise also use both
-        signs of each edge direction.
+    reduce_fn : callable, optional
+        Scalar reduction to differentiate for each homogeneous distance block.
+    eta_cross : float, optional
+        Cross-product regularization as in ``holder_distance``. Defaults to -1.
 
     Returns
     -------
     dist : torch.Tensor, shape (N_A, N_B)
         Distance matrix.
     grad_dict : dict of torch.Tensor
-        'grad_HA' : (N_A, 6) – gradient w.r.t. pose of each object in A.
-        'grad_HB' : (N_B, 6) – gradient w.r.t. pose of each object in B.
-        Gradient vector order: [v_x, v_y, v_z, ω_x, ω_y, ω_z]
-        (linear velocity first, angular velocity second).
-        When objects_b and htms_b are omitted, both entries contain the
-        total derivative with respect to the shared poses.
+        'grad_HA' : (N_A, 6) gradient w.r.t. pose of each object in A.
+        'grad_HB' : (N_B, 6) gradient w.r.t. pose of each object in B.
+        Gradient vector order: [v_x, v_y, v_z, ω_x, ω_y, ω_z].
     """
+    if objects_b is None:
+        objects_b = objects_a
 
-    groups_a, groups_b, shape, device, dtype, shared_poses = _holder_geometry_batches(
-        objects_a, objects_b, htms_a, htms_b, device, local_cache, is_conservative
-    )
-    dist = torch.empty(shape, dtype=dtype, device=device)
-    grad_a = torch.zeros((shape[0], 6), dtype=dtype, device=device)
-    grad_b = torch.zeros((shape[1], 6), dtype=dtype, device=device)
+    if htms_a is None:
+        htms_a = [obj.htm for obj in objects_a]
+
+    if htms_b is None:
+        htms_b = [obj.htm for obj in objects_b]
+
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    comp_a = [
+        extract_VEF(obj, htms_a[i], device=device, local_cache=local_cache)
+        for i, obj in enumerate(objects_a)
+    ]
+    ref_dtype = comp_a[0][0].dtype if comp_a else _DEFAULT_DTYPE
+    comp_b = [
+        extract_VEF(
+            obj, htms_b[i], device=device, local_cache=local_cache, dtype=ref_dtype
+        )
+        for i, obj in enumerate(objects_b)
+    ]
+
+    def geometry_blocks(components):
+        groups = defaultdict(list)
+        for i, (vertices, edges, normals) in enumerate(components):
+            signature = (len(vertices), len(edges), len(normals))
+            groups[signature].append(i)
+        for indices in groups.values():
+            stacked = tuple(
+                torch.stack([components[i][part].detach() for i in indices]).double()
+                for part in range(3)
+            )
+            yield torch.tensor(indices, device=device), stacked
+
+    blocks_a = list(geometry_blocks(comp_a))
+    blocks_b = list(geometry_blocks(comp_b))
+    dist = torch.empty((len(objects_a), len(objects_b)), dtype=ref_dtype, device=device)
+    grad_a = torch.zeros((len(objects_a), 6), dtype=ref_dtype, device=device)
+    grad_b = torch.zeros((len(objects_b), 6), dtype=ref_dtype, device=device)
     generators = se3_generators(dtype=torch.float64, device=device)
 
-    for indices_a, v_a, e_a, n_a in groups_a:
-        rows = torch.as_tensor(indices_a, device=device)
-        directions_a = torch.cat((e_a, -n_a), dim=1).double()
-        for indices_b, v_b, e_b, n_b in groups_b:
-            cols = torch.as_tensor(indices_b, device=device)
-            directions_b = torch.cat((e_b, n_b), dim=1).double()
-            block, weights = holder_distance_with_grad(
-                v_a, e_a, n_a, v_b, e_b, n_b, gamma, eps, reduce_fn=reduce_fn
-            )
-            dist[rows[:, None], cols[None, :]] = block.to(dtype)
-            for i, row in enumerate(indices_a):
-                for j, col in enumerate(indices_b):
-                    derivatives = pnv_grad_SE3(
-                        directions_a[i], v_a[i], directions_b[j], v_b[j], generators
-                    )
-                    edges_a, faces_a = derivatives["nA_grad_HA"].split(
-                        (e_a.shape[1], n_a.shape[1]), dim=0
-                    )
-                    edges_b, faces_b = derivatives["nB_grad_HA"].split(
-                        (e_b.shape[1], n_b.shape[1]), dim=0
-                    )
-                    # Match the order in _projected_differences.
-                    jacobian_a = torch.cat((edges_a, edges_b, -edges_a, -edges_b, faces_a, faces_b))
-                    pair_weights = weights[i, j].reshape(jacobian_a.shape[:-1])
-                    contribution = torch.einsum("dab,dabk->k", pair_weights, jacobian_a)
-                    grad_a[row] += contribution
-                    # A common left perturbation leaves the distance invariant.
-                    grad_b[col] -= contribution
+    for rows, geometry_a in blocks_a:
+        for cols, geometry_b in blocks_b:
+            # The two poses both affect the cross-product directions.
+            with torch.enable_grad():
+                twist_a = generators.new_zeros((len(rows), 6), requires_grad=True)
+                twist_b = generators.new_zeros((len(cols), 6), requires_grad=True)
+                moved_a = _left_perturbed_geometry(*geometry_a, twist_a, generators)
+                moved_b = _left_perturbed_geometry(*geometry_b, twist_b, generators)
+                block = holder_distance(*moved_a, *moved_b, gamma, eps, eta_cross)
+                loss = block.sum() if reduce_fn is None else reduce_fn(block)
+                block_grad_a, block_grad_b = torch.autograd.grad(
+                    loss, (twist_a, twist_b)
+                )
 
-    if shared_poses:
-        grad_a = grad_b = grad_a + grad_b
+            dist[rows[:, None], cols[None, :]] = block.detach().to(ref_dtype)
+            grad_a[rows] += block_grad_a.to(ref_dtype)
+            grad_b[cols] += block_grad_b.to(ref_dtype)
+
     return dist, {"grad_HA": grad_a, "grad_HB": grad_b}
