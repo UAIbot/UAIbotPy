@@ -7,7 +7,6 @@ from uaibot.distance import (
     GJK,
     GAPResult,
     GJKResult,
-    HNESDF,
     Holder,
     HolderResult,
     compute_dist,
@@ -53,11 +52,6 @@ def test_invalid_parameters():
         GJK(tol=0)
     with pytest.raises(ValueError):
         GJK(mode="gpu")
-
-
-def test_todo_methods(boxes):
-    with pytest.raises(NotImplementedError):
-        compute_dist(*boxes, HNESDF())
 
 
 def _holder_options(mode):

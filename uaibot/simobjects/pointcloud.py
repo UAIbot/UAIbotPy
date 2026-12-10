@@ -49,6 +49,16 @@ class PointCloud(Metric):
         A matrix with 3 rows. The first row is the x coordinates, the second row the y coordinates, and the third row
         the z coordinates.
 
+    normals : a 3xm numpy array or matrix, or None
+        Optional outward normals, one per point (same formats as 'points').
+        They are normalized to unit length. Required by the h-NESDF distance.
+        (default: None).
+
+    weights : an m-element array of positive floats, or None
+        Optional surface area represented by each point (quadrature weights of
+        the h-NESDF). Requires 'normals'. If None, all weights are 1.
+        (default: None).
+
     """
 
     #######################################
@@ -74,6 +84,16 @@ class PointCloud(Metric):
     def points(self):
         """The points that compose the point cloud."""
         return np.array(self._points)
+
+    @property
+    def normals(self):
+        """The unit outward normals (3xm), or None."""
+        return None if self._normals is None else np.array(self._normals)
+
+    @property
+    def weights(self):
+        """The area weight of each point (m,), or None if there are no normals."""
+        return None if self._weights is None else np.array(self._weights)
 
     @property
     def cpp_obj(self):
@@ -116,7 +136,7 @@ class PointCloud(Metric):
 
         return np.matrix(np.hstack(stacked_vectors))
 
-    def __init__(self, name="", points=[], size=0.1, color="blue"):
+    def __init__(self, name="", points=[], size=0.1, color="blue", normals=None, weights=None):
 
         # Error handling
         if not is_a_number(size) or size < 0:
@@ -143,6 +163,33 @@ class PointCloud(Metric):
         else:
             self._points = np.matrix(points)
 
+        n_points = np.shape(self._points)[1]
+        self._normals = None
+        self._weights = None
+        if normals is not None:
+            if isinstance(normals, list) or (not is_a_matrix(normals, 3)):
+                try:
+                    normals = PointCloud.try_conversion(normals)
+                except:
+                    raise Exception(
+                        "The parameter 'normals' should be a matrix with 3 rows or a list of 3D vectors."
+                    )
+            normals = np.array(normals, dtype=float)
+            if normals.shape != (3, n_points):
+                raise Exception("The parameter 'normals' should have one normal per point.")
+            norms = np.linalg.norm(normals, axis=0)
+            if not np.isfinite(normals).all() or np.any(norms == 0):
+                raise Exception("The parameter 'normals' should contain finite nonzero vectors.")
+            self._normals = normals / norms
+            self._weights = np.ones(n_points)
+        if weights is not None:
+            if normals is None:
+                raise Exception("The parameter 'weights' requires 'normals'.")
+            weights = np.array(weights, dtype=float).reshape(-1)
+            if weights.shape != (n_points,) or not np.isfinite(weights).all() or np.any(weights <= 0):
+                raise Exception("The parameter 'weights' should have one positive finite value per point.")
+            self._weights = weights
+
         # end error handling
 
         self._name = name
@@ -150,6 +197,7 @@ class PointCloud(Metric):
         self._color = color
         self._frames = []
         self._max_time = 0
+        self._hnesdf_cache = None  # filled by uaibot.distance.hnesdf
 
         if os.environ["CPP_SO_FOUND"] == "1":
             self._cpp_obj = obj_to_cpp(self)
@@ -274,8 +322,22 @@ class PointCloud(Metric):
 
     def copy(self):
         return PointCloud(
-            self.name + "_copy", np.matrix(self.points), self.size, self.color
+            self.name + "_copy", np.matrix(self.points), self.size, self.color,
+            normals=self.normals, weights=self.weights,
         )
+
+    def _hnesdf_surface(self):
+        """Oriented surface for the h-NESDF, or None if there are no normals.
+
+        Returns (points (m,3), normals (m,3), weights (m,), centers (1,3), htm).
+        The cloud is already in world coordinates, so its frame is the world
+        frame (htm = identity); centers seed the numerical minimum search.
+        """
+        if self._normals is None:
+            return None
+        points = np.array(self._points, dtype=float).T
+        return (points, self._normals.T, self._weights,
+                points.mean(axis=0, keepdims=True), np.identity(4))
 
     def aabb(self, mode="auto"):
         """
