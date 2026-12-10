@@ -139,8 +139,10 @@ def _compute_dist_auto_python(self, q=None, old_dist_struct=None, tol=0.0005, no
                         else:
                             p_obj_0 = old_dist_struct.get_item(i, isub, j, jsub).point_object
 
-                        p_obj_i, p_obj_j, d = Utils.compute_dist(col_object_copy[i][isub], col_object_copy[j][jsub] \
-                                                                 , p_obj_0, tol, no_iter_max)
+                        p_obj_i, p_obj_j, d, _ = Utils.compute_dist(
+                            col_object_copy[i][isub], col_object_copy[j][jsub],
+                            p_obj_0, tol, no_iter_max, mode="python",
+                        )
 
                         jac_obj_i = jac_dh[i][0:3, :] - Utils.S(p_obj_i - mth_dh[i][0:3, 3]) * jac_dh[i][3:6, :]
                         jac_obj_j = jac_dh[j][0:3, :] - Utils.S(p_obj_j - mth_dh[j][0:3, 3]) * jac_dh[j][3:6, :]

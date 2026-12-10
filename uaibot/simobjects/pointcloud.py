@@ -1,7 +1,7 @@
 import numpy as np
 import os
 
-from uaibot.utils.types import Metric
+from uaibot.utils.types import Metric, MetricObject, Vector
 from uaibot.utils import (
     cvt,
     is_a_matrix,
@@ -22,7 +22,7 @@ from uaibot.utils import (
     register_cpp_type,
     GeometryKind,
 )
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 
 class PointCloud(Metric):
@@ -333,69 +333,23 @@ class PointCloud(Metric):
 
     # Compute distance to an object
     def compute_dist(
-        self, obj, p_init=None, tol=0.001, no_iter_max=20, h=0, eps=0, mode="auto"
+        self,
+        obj: MetricObject,
+        p_init: Optional[Vector] = None,
+        tol: float = 0.001,
+        no_iter_max: int = 20,
+        h: float = 0,
+        eps: float = 0,
+        mode: str = "auto",
+        *,
+        distance: Optional[str] = None,
+        **holder_options,
     ):
-        """
-        Compute Euclidean distance or differentiable distance between two objects.
-
-        If h>0 or eps > 0, it computes the Euclidean distance and it uses GJK's algorithm.
-
-        Else, it computes the differentiable distance through Generalized Alternating Projection (GAP).
-        See the paper 'A Differentiable Distance Metric for Robotics Through Generalized Alternating Projection'.
-        This only works in c++ mode, though.
-
-
-        Parameters
-        ----------
-        obj : an object of type 'MetricObject' (see Utils.IS_METRIC)
-            The other object for which we want to compute the distance.
-
-        p_init : a 3D vector (3-element list/tuple, (3,1)/(1,3)/(3,)-shaped numpy matrix/numpy array) or None
-            Initial point for closest point in this object. If 'None', is set to random.
-            (default: None).
-
-        tol : positive float
-            Convergence criterion of GAP: it stops when ||a[k+1]-a[k]|| < tol.
-            Only valid when h > 0 or eps > 0.
-            (default: 0.001m).
-
-        no_iter_max : positive int
-            Maximum number of iterations of GAP.
-            Only valid when h > 0 or eps > 0.
-            (default: 20 iterations).
-
-        h : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        eps : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        mode : string
-        'c++' for the c++ implementation, 'python' for the python implementation
-        and 'auto' for automatic ('c++' is available, else 'python').
-        (default: 'auto').
-
-        Returns
-        -------
-        point_this : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in this object.
-
-        point_other : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in the other object.
-
-        distance : float
-            Euclidean or differentiable distance.
-
-        hist_error: list of floats
-            History of convergence error.
-
-        """
-
-        return compute_dist(self, obj, p_init, tol, no_iter_max, h, eps, mode)
+        """Compute the selected distance to obj. See uaibot.utils.compute_dist."""
+        return compute_dist(
+            self, obj, p_init, tol, no_iter_max, h, eps, mode,
+            distance=distance, **holder_options,
+        )
 
     # Compute the projection of a point into an object
     def projection(self, point, h=0, eps=0, mode="auto") -> Tuple[np.matrix, float]:

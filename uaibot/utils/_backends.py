@@ -34,3 +34,14 @@ def get_backend(mode):
         return get_cpp_backend()
     except ImportError:
         return None
+
+
+def get_holder_backend(mode, device=None):
+    """Return the C++ extension, or None to select the optional Torch kernel."""
+    if mode == "torch" or (mode == "auto" and device is not None):
+        return None
+    if mode == "python":
+        raise NotImplementedError("Hölder distance requires mode='cpp' or mode='torch'")
+    if device is not None:
+        raise ValueError("device can only be set with mode='torch' or mode='auto'")
+    return get_backend(mode)

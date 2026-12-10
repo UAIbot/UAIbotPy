@@ -164,7 +164,9 @@ def _compute_dist_python(self, obj, q=None, htm=None, old_dist_struct=None, tol=
                     except:
                         p_obj_0 = np.matrix(np.random.uniform(-100, 100, size=(3, 1)))
 
-                p_obj, p_obj_col, d = Utils.compute_dist(obj, col_object_copy[i][j], p_obj_0, tol, no_iter_max)
+                p_obj, p_obj_col, d, _ = Utils.compute_dist(
+                    obj, col_object_copy[i][j], p_obj_0, tol, no_iter_max, mode="python"
+                )
 
                 jac_obj_col = jac_dh[i][0:3, :] - Utils.S(p_obj_col - mth_dh[i][0:3, 3]) * jac_dh[i][3:6, :]
                 jac_dist = ((p_obj_col - p_obj).T * jac_obj_col) / (d+1e-6)

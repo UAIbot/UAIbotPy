@@ -1,3 +1,5 @@
+from math import sqrt
+
 import numpy as np
 import os
 
@@ -6,6 +8,7 @@ from uaibot.simobjects.pointcloud import PointCloud
 
 from typing import TYPE_CHECKING
 
+from uaibot.utils._backends import get_holder_backend
 from uaibot.utils.types import HTMatrix, Matrix, Vector, MetricObject, Simple
 from uaibot.utils import (
     cvt,
@@ -23,15 +26,12 @@ from uaibot.utils import (
     is_a_vector,
     obj_to_cpp,
     compute_dist,
+    holder_distance,
     trn,
     register_cpp_type,
     GeometryKind,
 )
 from typing import Optional, Tuple, List
-import os
-
-if os.environ["CPP_SO_FOUND"] == "1":
-    import uaibot_cpp_bind as ub_cpp
 
 
 class Box(Simple):
@@ -479,68 +479,15 @@ class Box(Simple):
         h: float = 0,
         eps: float = 0,
         mode: str = "auto",
-    ) -> Tuple[Vector, Vector, float, List]:
-        """
-        Compute Euclidean distance or differentiable distance between two objects.
-
-        If h>0 or eps > 0, it computes the Euclidean distance and it uses GJK's algorithm.
-
-        Else, it computes the differentiable distance through Generalized Alternating Projection (GAP).
-        See the paper 'A Differentiable Distance Metric for Robotics Through Generalized Alternating Projection'.
-        This only works in c++ mode, though.
-
-
-        Parameters
-        ----------
-        obj : an object of type 'MetricObject' (see Utils.IS_METRIC)
-            The other object for which we want to compute the distance.
-
-        p_init : a 3D vector (3-element list/tuple, (3,1)/(1,3)/(3,)-shaped numpy matrix/numpy array) or None
-            Initial point for closest point in this object. If 'None', is set to random.
-            (default: None).
-
-        tol : positive float
-            Convergence criterion of GAP: it stops when ||a[k+1]-a[k]|| < tol.
-            Only valid when h > 0 or eps > 0.
-            (default: 0.001m).
-
-        no_iter_max : positive int
-            Maximum number of iterations of GAP.
-            Only valid when h > 0 or eps > 0.
-            (default: 20 iterations).
-
-        h : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        eps : nonnegative float
-            h parameter in the generalized distance function.
-            If h=0 and eps=0, it is simply the Euclidean distance.
-            (default: 0).
-
-        mode : string
-        'c++' for the c++ implementation, 'python' for the python implementation
-        and 'auto' for automatic ('c++' is available, else 'python').
-        (default: 'auto').
-
-        Returns
-        -------
-        point_this : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in this object.
-
-        point_other : 3 x 1 numpy matrix
-            Closest point (Euclidean or differentiable) in the other object.
-
-        distance : float
-            Euclidean or differentiable distance.
-
-        hist_error: list of floats
-            History of convergence error.
-
-        """
-
-        return compute_dist(self, obj, p_init, tol, no_iter_max, h, eps, mode)
+        *,
+        distance: Optional[str] = None,
+        **holder_options,
+    ):
+        """Compute the selected distance to obj. See uaibot.utils.compute_dist."""
+        return compute_dist(
+            self, obj, p_init, tol, no_iter_max, h, eps, mode,
+            distance=distance, **holder_options,
+        )
 
     # Compute the projection of a point into an object
     def projection(
@@ -635,52 +582,63 @@ class Box(Simple):
             pr = obj_cpp.projection(cvt(point), h, eps)
             return cvt(pr.proj), pr.dist
 
-    def signed_distance(
+    def holder_distance(
         self,
-        box2: "Box",
+        obj: MetricObject,
         gamma: float = 2.0,
         is_conservative: bool = True,
         skip_gradient: bool = False,
         epsilon: float = 1e-6,
         eps_edge: float = 1e-6,
         mode: str = "auto",
-    ) -> float:
-        # Currently implemented only in C++. Raise NotImplementedError if mode is 'python' or (mode is 'auto' and c++ is not available)
-        if (mode == "python") or (mode == "auto" and os.environ["CPP_SO_FOUND"] == "0"):
-            raise NotImplementedError(
-                "The method 'signed_distance' is only implemented in c++ mode!"
-            )
-        res = ub_cpp.distance_box2box(
-            obj_to_cpp(self),
-            obj_to_cpp(box2),
-            gamma,
-            is_conservative,
-            skip_gradient,
-            epsilon,
-            eps_edge,
+        *,
+        device=None,
+    ):
+        """Return the (1, 1) distance matrix and both (1, 6) pose gradients.
+
+        See uaibot.utils.holder_distance for the pose convention and options.
+        """
+        return holder_distance(
+            self, obj, gamma, is_conservative, skip_gradient, epsilon,
+            eps_edge, mode, device=device,
         )
-        return res
 
     def get_candidate_normals(
         self,
-        box2: "Box",
+        box2: MetricObject,
         is_conservative: bool = True,
         eps_edge: float = 1e-6,
         mode: str = "auto",
-    ) -> List[Vector]:
-        if (mode == "python") or (mode == "auto" and os.environ["CPP_SO_FOUND"] == "0"):
-            raise Exception(
-                "The method 'get_candidate_normals' is only available in c++ mode!"
+        *,
+        device=None,
+    ):
+        """Return the two sets of face directions and the signed edge directions."""
+        backend = get_holder_backend(mode, device)
+        if backend is not None:
+            return backend.get_candidate_normals(
+                obj_to_cpp(self), obj_to_cpp(box2), is_conservative, eps_edge
             )
-        res = ub_cpp.get_candidate_normals(
-            obj_to_cpp(self), obj_to_cpp(box2), is_conservative
-        )
-        return res
 
-    def get_vertices(self, mode: str = "auto") -> List[Vector]:
-        if (mode == "python") or (mode == "auto" and os.environ["CPP_SO_FOUND"] == "0"):
-            raise Exception("The method 'get_vertices' is only available in c++ mode!")
-        return ub_cpp.get_box_vertices(obj_to_cpp(self))
+        import torch
+        from uaibot.gpu.geometry import extract_VEF
+
+        _, edges_a, normals_a = extract_VEF(self, device=device)
+        _, edges_b, normals_b = extract_VEF(box2, device=normals_a.device)
+        edges = torch.cat((edges_a, edges_b))
+        directions = edges[:0] if is_conservative else torch.cat((edges, -edges))
+        return normals_a, normals_b, directions
+
+    def get_vertices(self, mode: str = "auto", *, device=None):
+        """Return the eight box vertices in world coordinates."""
+        backend = get_holder_backend(mode, device)
+        if backend is not None:
+            return backend.get_box_vertices(obj_to_cpp(self))
+
+        from uaibot.gpu.geometry import extract_VEF
+
+        vertices, _, _ = extract_VEF(self, device=device)
+        # Use the same vertex order as get_box_vertices.
+        return vertices[[7, 3, 1, 5, 6, 2, 0, 4]]
 
 
 register_cpp_type(Box, GeometryKind.BOX)

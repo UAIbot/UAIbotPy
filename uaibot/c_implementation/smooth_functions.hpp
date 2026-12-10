@@ -88,19 +88,25 @@ std::tuple<float, float> shapingFunctionWithGradient(float u, float k,
 // Distance functions
 // ----------------------------------------------------------------------------------------
 tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distBox2Box(const GeometricPrimitives &polyhedron1,
-            const GeometricPrimitives &polyhedron2, float gamma,
-            bool isConservative = true, bool skipGradient = false,
-            float epsilon = 1e-6f, float epsEdge = 1e-6f);
-tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distSet2Set(const GeometricPrimitives &polyhedron1,
-            const GeometricPrimitives &polyhedron2, float gamma,
-            bool isConservative = true, bool skipGradient = false,
-            float epsilon = 1e-6f, float epsEdge = 1e-6f);
-tuple<float, Eigen::VectorXf, Eigen::MatrixXf, Eigen::MatrixXf, Eigen::MatrixXf>
-distSet2Set(std::vector<Eigen::Vector3f> verticesA,
+holderDistanceGeometry(std::vector<Eigen::Vector3f> verticesA,
             std::vector<Eigen::Vector3f> verticesB,
             std::vector<Eigen::Vector3f> normalsA,
             std::vector<Eigen::Vector3f> normalsB,
             std::vector<Eigen::Vector3f> edgeNormals, float gamma,
             bool skipGradient = false, float epsilon = 1e-6f);
+
+using HolderPoseGradient = Eigen::Matrix<double, Eigen::Dynamic, 6>;
+
+struct HolderPoseResult {
+  Eigen::MatrixXd distances;
+  HolderPoseGradient grad_a;
+  HolderPoseGradient grad_b;
+};
+
+// Each gradient row differentiates the sum of distances incident to that
+// object, using a left pose perturbation ordered as [v, omega].
+HolderPoseResult holderDistance(const std::vector<GeometricPrimitives> &objects_a,
+                                const std::vector<GeometricPrimitives> &objects_b,
+                                double gamma, bool is_conservative,
+                                bool skip_gradient, double epsilon,
+                                float eps_edge);

@@ -40,16 +40,18 @@ def holder_min(
     p = gamma + 1.0
     m = values.min(dim=dim, keepdim=True).values
 
-    # Positive branch: ||x||_{-p} computed safely
-    # We replace non‑positive entries with 1.0 to avoid 0**(-p) or negative**(-p).
-    # This is safe because the positive branch is only selected when ALL values > 0,
-    # in which case the replacement never happens.
-    pos_values = torch.where(values > 0, values, torch.ones_like(values))
-    pos = pos_values.pow(-p).sum(dim=dim, keepdim=True).pow(-1.0 / p)
+    # Scale each active branch by the extremal magnitude. Replace inactive
+    # operands before taking powers so their derivatives stay finite at zero.
+    positive_scale = torch.where(m > 0, m, 1.0).detach()
+    positive_values = torch.where(m > 0, values, 1.0)
+    pos = positive_scale * (positive_scale / positive_values).pow(p).sum(
+        dim=dim, keepdim=True
+    ).pow(-1.0 / p)
 
-    # Negative branch: -||(-x)_+||_p
-    neg_values = torch.clamp(-values, min=0.0)  # ( -x )_+
-    neg = -neg_values.pow(p).sum(dim=dim, keepdim=True).pow(1.0 / p)
+    negative_scale = torch.where(m < 0, -m, 1.0).detach()
+    negative_values = (-values).clamp_min(0.0) / negative_scale
+    norm_power = negative_values.pow(p).sum(dim=dim, keepdim=True)
+    neg = -negative_scale * torch.where(m < 0, norm_power, 1.0).pow(1.0 / p)
 
     # Select based on the sign of the true minimum
     out = torch.where(m > 0, pos, torch.where(m < 0, neg, torch.zeros_like(m)))
@@ -134,6 +136,8 @@ def shaping_function(x: torch.Tensor, k: int, eps: float = 1e-3) -> torch.Tensor
     For more information, see Eq. 1 and Definition 2.3 in
     https://arxiv.org/abs/2608.07707.
     """
+    if eps == 0:
+        return x
     abs_x_pow = torch.abs(x) ** k
     res = x * abs_x_pow / (abs_x_pow + eps)
     return res
