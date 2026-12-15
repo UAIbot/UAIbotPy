@@ -1,4 +1,5 @@
 import uaibot as ub
+from uaibot.distance import GAP
 import numpy as np
 import requests
 from io import BytesIO
@@ -41,10 +42,8 @@ def _constrained_control_demo_1():
     q_min = robot.joint_limit[:,0]
     q_max = robot.joint_limit[:,1]
 
-    eps_to_obs = 0.003
-    h_to_obs = 0.003
-    eps_auto = 0.02
-    h_auto = 0.05
+    obs_method = GAP(h=0.003, eps=0.003, tol=0.0005)
+    auto_method = GAP(h=0.05, eps=0.02, tol=0.0005)
     d_safe_obs = 0.02
     d_safe_auto = 0.002
     d_safe_jl = (np.pi/180)*5
@@ -67,13 +66,13 @@ def _constrained_control_demo_1():
         qr = robot.q
         
         #Get smooth distance structure from robot to point cloud
-        dr_obj =robot.compute_dist(obj = pc, q = qr, eps=eps_to_obs, h=h_to_obs)
+        dr_obj =robot.compute_dist(obj = pc, q = qr, method=obs_method)
         
         A_obj = dr_obj.jac_dist_mat
         b_obj = dr_obj.dist_vect-d_safe_obs
         
         #Get smooth distance structure from robot to itself (autocollision)
-        dr_auto =robot.compute_dist_auto(q = qr, eps=eps_auto, h=h_auto)    
+        dr_auto =robot.compute_dist_auto(q = qr, method=auto_method)    
 
         A_auto = dr_auto.jac_dist_mat
         b_auto = dr_auto.dist_vect-d_safe_auto

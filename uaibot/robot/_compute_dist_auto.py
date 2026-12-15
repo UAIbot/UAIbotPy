@@ -3,6 +3,8 @@ import numpy as np
 import math
 from ._dist_struct_robot_auto import DistStructRobotAuto
 from ._dist_struct_robot_auto import DistStructLinkLink
+from uaibot.distance import GAP, GJK, Holder, compute_dist
+from ._compute_dist import _robot_method, _use_python
 import os
 if os.environ['CPP_SO_FOUND']=="1":
     import uaibot_cpp_bind as ub_cpp
@@ -54,7 +56,7 @@ def _diststructrobotauto_py2cpp(dsra_py):
     return dsra_cpp
 
 
-def _compute_dist_auto(self, q=None, old_dist_struct=None, tol=0.0005, no_iter_max=20, max_dist = np.inf, h=0, eps = 0, mode='auto'):
+def _compute_dist_auto(self, q=None, old_dist_struct=None, max_dist=np.inf, method=None):
     n = len(self.links)
 
     if q is None:
@@ -64,14 +66,8 @@ def _compute_dist_auto(self, q=None, old_dist_struct=None, tol=0.0005, no_iter_m
     if not Utils.is_a_vector(q, n):
         raise Exception("The parameter 'q' should be a " + str(n) + " dimensional vector.")
 
-    if not Utils.is_a_number(tol) or tol <= 0:
-        raise Exception("The parameter 'tol' should be a positive number.")
-
-    if not Utils.is_a_number(max_dist) or tol <= 0:
+    if not Utils.is_a_number(max_dist) or max_dist <= 0:
         raise Exception("The parameter 'max_dist' should be a positive number, or np.inf.")
-
-    if not Utils.is_a_natural_number(no_iter_max) or no_iter_max <= 0:
-        raise Exception("The parameter 'no_iter_max' should be a positive natural number.")
 
     if not (old_dist_struct is None):
         try:
@@ -82,28 +78,25 @@ def _compute_dist_auto(self, q=None, old_dist_struct=None, tol=0.0005, no_iter_m
         except:
             raise Exception("The parameter 'old_dist_struct' must be a 'DistStructRobotAuto' object.")
 
-    if not Utils.is_a_number(h) or h < 0:
-        raise Exception("The optional parameter 'h' must be a nonnegative number.")
-
-    if not Utils.is_a_number(eps) or eps < 0:
-        raise Exception("The optional parameter 'eps' must be a nonnegative number.")
-    
-    if mode=='c++' and os.environ['CPP_SO_FOUND']=='0':
-        raise Exception("c++ mode is set, but .so file was not loaded!")
+    method = _robot_method(method)
     # end error handling
 
-    if mode == 'python' or (mode=='auto' and os.environ['CPP_SO_FOUND']=='0'):
-        if h >0 or eps > 0:
-            raise Exception("In Python mode, smoothing parameters 'h' and 'eps' must be set to 0!")
-         
-        return _compute_dist_auto_python(self, Utils.cvt(q), old_dist_struct, tol, no_iter_max, max_dist)
-    else:
-        
+    if _use_python(method):
+        return _compute_dist_auto_python(self, Utils.cvt(q), old_dist_struct, method.tol,
+                                         method.no_iter_max, max_dist)
 
-        old_dsra = _diststructrobotauto_py2cpp(old_dist_struct)       
-        new_dsra = self.cpp_robot.compute_dist_auto(Utils.cvt(q), old_dsra, tol, no_iter_max, max_dist, h+1e-6, eps+1e-6)
-
+    if isinstance(method, Holder):
+        new_dsra = self.cpp_robot.holder_distance_auto(q, max_dist, method.gamma, method.is_conservative,
+                                                       method.epsilon, method.eps_edge)
         return _diststructrobotauto_cpp2py(new_dsra, self)
+
+    # GJK runs as GAP with h = eps = 1e-6 in the C++ robot distance.
+    h, eps = (method.h, method.eps) if isinstance(method, GAP) else (0, 0)
+    old_dsra = _diststructrobotauto_py2cpp(old_dist_struct)
+    new_dsra = self.cpp_robot.compute_dist_auto(Utils.cvt(q), old_dsra, method.tol, method.no_iter_max,
+                                                max_dist, h+1e-6, eps+1e-6)
+
+    return _diststructrobotauto_cpp2py(new_dsra, self)
 
 
 def _compute_dist_auto_python(self, q=None, old_dist_struct=None, tol=0.0005, no_iter_max=20, max_dist = np.inf):
@@ -139,9 +132,9 @@ def _compute_dist_auto_python(self, q=None, old_dist_struct=None, tol=0.0005, no
                         else:
                             p_obj_0 = old_dist_struct.get_item(i, isub, j, jsub).point_object
 
-                        p_obj_i, p_obj_j, d, _ = Utils.compute_dist(
+                        p_obj_i, p_obj_j, d, _ = compute_dist(
                             col_object_copy[i][isub], col_object_copy[j][jsub],
-                            p_obj_0, tol, no_iter_max, mode="python",
+                            GJK(tol=tol, no_iter_max=no_iter_max, p_init=p_obj_0, mode="python"),
                         )
 
                         jac_obj_i = jac_dh[i][0:3, :] - Utils.S(p_obj_i - mth_dh[i][0:3, 3]) * jac_dh[i][3:6, :]

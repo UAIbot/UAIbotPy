@@ -1,4 +1,5 @@
 import uaibot as ub
+from uaibot.distance import GJK
 import numpy as np
 from utils_test import *
 # from uaibot.utils import Utils
@@ -212,8 +213,8 @@ for i in range(NO_TRY):
     obj1 = generate_rand_object(objtype = coin1 if coin1!=3 else 0)
     obj2 = generate_rand_object(objtype = coin2 if coin2!=3 else 0)
     
-    _,_, d_cpp, _ = obj1.compute_dist(obj2,  p_init=[np.random.randn() for j in range(3)], tol=0.0001, no_iter_max=2000, mode='c++')
-    _,_, d_py, _  = obj1.compute_dist(obj2,  p_init=[np.random.randn() for j in range(3)], tol=0.0001, no_iter_max=2000, mode='python')
+    _,_, d_cpp, _ = obj1.compute_dist(obj2, GJK(p_init=[np.random.randn() for j in range(3)], tol=0.0001, no_iter_max=2000, mode='c++'))
+    _,_, d_py, _  = obj1.compute_dist(obj2, GJK(p_init=[np.random.randn() for j in range(3)], tol=0.0001, no_iter_max=2000, mode='python'))
     
     max_error = max(max_error,abs(d_cpp-d_py))
     

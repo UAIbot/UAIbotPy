@@ -1,5 +1,6 @@
 from utils_test import *
 import uaibot as ub
+from uaibot.distance import GAP, compute_dist
 import time
 import sys
 import matplotlib.pyplot as plt
@@ -49,7 +50,7 @@ for k in range(No):
         if type1 == 'uaibot.PointCloud' and type2 == 'uaibot.PointCloud':
             cont=True
         else:
-            cont = ub.Utils.compute_dist(obj1, obj2)[2]<dmin0
+            cont = compute_dist(obj1, obj2)[2]<dmin0
 
     sim.add(obj1)
     sim.add(obj2)
@@ -72,8 +73,8 @@ for k in range(No):
 
     for i in range(Nt):
         t += dt
-        p1, p2, d, _ = ub.Utils.compute_dist(obj1, obj2, no_iter_max=2000, eps=0.02, h=0.1, tol=1e-5)
-        p1_0, p2_0, d0, _ = ub.Utils.compute_dist(obj1, obj2)
+        p1, p2, d, _ = compute_dist(obj1, obj2, GAP(h=0.1, eps=0.02, tol=1e-5, no_iter_max=2000))
+        p1_0, p2_0, d0, _ = compute_dist(obj1, obj2)
         
         projball1.add_ani_frame(t,ub.Utils.trn(p1))
         projball2.add_ani_frame(t,ub.Utils.trn(p2))  

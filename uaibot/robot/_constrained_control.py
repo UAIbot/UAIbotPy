@@ -1,4 +1,5 @@
 from uaibot.utils import Utils
+from uaibot.distance import GAP
 import numpy as np
 
 def funF(r):
@@ -10,8 +11,8 @@ def funF(r):
 
 def _constrained_control(self, htm_tg, q=None, obstacles=[], htm=None, 
                               Kp =  2.0, eta_obs = 0.3, eta_auto = 0.3, eta_joint = 0.3, 
-                              eps_to_obs = 0.003, h_to_obs = 0.003, 
-                              eps_auto = 0.02,  h_auto = 0.05, 
+                              obs_method = GAP(h=0.003, eps=0.003, tol=0.0005),
+                              auto_method = GAP(h=0.05, eps=0.02, tol=0.0005),
                               d_safe_obs = 0.02, d_safe_auto = 0.002, d_safe_jl = (np.pi/180)*5,
                               eps_reg = 0.01):
 
@@ -37,7 +38,7 @@ def _constrained_control(self, htm_tg, q=None, obstacles=[], htm=None,
 
     
     for obj in obstacles_list:    
-        dr_obj =self.compute_dist(obj = obj, q = q, eps=eps_to_obs, h=h_to_obs)
+        dr_obj =self.compute_dist(obj = obj, q = q, method=obs_method)
         A_obj = np.matrix(np.vstack(  (A_obj, dr_obj.jac_dist_mat)  ))
         b_obj_raw = np.matrix(np.vstack(  (b_obj_raw, dr_obj.dist_vect)  ))
 
@@ -46,7 +47,7 @@ def _constrained_control(self, htm_tg, q=None, obstacles=[], htm=None,
     b_obj = -eta_obs * (b_obj_raw-d_safe_obs)
     
     #Get smooth distance structure from robot to itself (autocollision)
-    dr_auto = self.compute_dist_auto(q = q, eps=eps_auto, h=h_auto)    
+    dr_auto = self.compute_dist_auto(q = q, method=auto_method)    
 
     A_auto = dr_auto.jac_dist_mat
     b_auto_raw = dr_auto.dist_vect

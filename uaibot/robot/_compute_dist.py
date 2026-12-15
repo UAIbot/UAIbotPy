@@ -3,6 +3,7 @@ import numpy as np
 import math
 from ._dist_struct_robot_obj import DistStructRobotObj
 from ._dist_struct_robot_obj import DistStructLinkObj
+from uaibot.distance import GAP, GJK, Holder, compute_dist
 import os
 if os.environ['CPP_SO_FOUND']=="1":
     import uaibot_cpp_bind as ub_cpp
@@ -61,9 +62,32 @@ def _diststructrobotobj_py2cpp(dslo_py):
 
 
 
-def _compute_dist(self, obj, q=None, htm=None, old_dist_struct=None, tol=0.0005, no_iter_max=20,
-                  max_dist = np.inf, h=0, eps = 0, mode='auto'):
-    
+def _robot_method(method):
+    """Validate a distance method for the robot distance structures."""
+    if method is None:
+        return GJK(tol=0.0005)
+    if not isinstance(method, (GJK, GAP, Holder)):
+        raise NotImplementedError(
+            f"{type(method).__name__} is not supported for robots yet; use GJK, GAP or Holder.")
+    if isinstance(method, (GJK, GAP)) and method.p_init is not None:
+        raise ValueError("p_init is not used by robot distances; use old_dist_struct instead.")
+    if isinstance(method, Holder) and (method.mode == "torch" or method.device is not None):
+        raise NotImplementedError("The robot Hölder distance is only available in C++.")
+    return method
+
+
+def _use_python(method):
+    """True for the Python GJK fallback; raise if C++ is needed but not loaded."""
+    if isinstance(method, GJK) and (
+            method.mode == "python" or (method.mode == "auto" and os.environ['CPP_SO_FOUND'] == '0')):
+        return True
+    if os.environ['CPP_SO_FOUND'] == '0':
+        raise Exception(type(method).__name__ + " requires the c++ implementation, but the .so file was not loaded!")
+    return False
+
+
+def _compute_dist(self, obj, q=None, htm=None, old_dist_struct=None, max_dist=np.inf, method=None):
+
     n = len(self.links)
 
     if q is None:
@@ -82,22 +106,9 @@ def _compute_dist(self, obj, q=None, htm=None, old_dist_struct=None, tol=0.0005,
     if not Utils.is_a_metric_object(obj):
         raise Exception("The parameter 'obj' should be one of the following types: " + str(Utils.IS_METRIC) + ".")
 
-    if not Utils.is_a_number(tol) or tol <= 0:
-        raise Exception("The parameter 'tol' should be a positive number.")
-
-    if not Utils.is_a_number(max_dist) or tol <= 0:
+    if not Utils.is_a_number(max_dist) or max_dist <= 0:
         raise Exception("The parameter 'max_dist' should be a positive number, or np.inf.")
 
-    if not Utils.is_a_natural_number(no_iter_max) or no_iter_max <= 0:
-        raise Exception("The parameter 'no_iter_max' should be a positive natural number.")
-
-    if not Utils.is_a_number(h) or h < 0:
-        raise Exception("The optional parameter 'h' must be a nonnegative number.")
-
-    if not Utils.is_a_number(eps) or eps < 0:
-        raise Exception("The optional parameter 'eps' must be a nonnegative number.")
-            
-            
     if not (old_dist_struct is None):
         try:
             if not (id(old_dist_struct.obj) == id(obj) and id(old_dist_struct.robot) == id(self)):
@@ -107,25 +118,26 @@ def _compute_dist(self, obj, q=None, htm=None, old_dist_struct=None, tol=0.0005,
         except:
             raise Exception("The parameter 'old_dist_struct' must be a 'DistStructRobotObj' object.")
 
-    if mode=='c++' and os.environ['CPP_SO_FOUND']=='0':
-        raise Exception("c++ mode is set, but .so file was not loaded!")
+    method = _robot_method(method)
     # end error handling
 
-    if mode == 'python' or (mode=='auto' and os.environ['CPP_SO_FOUND']=='0'):
-        if h >0 or eps > 0:
-            raise Exception("In Python mode, smoothing parameters 'h' and 'eps' must be set to 0!")
-        
-        return _compute_dist_python(self, obj, Utils.cvt(q), htm, old_dist_struct, tol, no_iter_max, max_dist)
-    else:
-        
+    if _use_python(method):
+        return _compute_dist_python(self, obj, Utils.cvt(q), htm, old_dist_struct, method.tol,
+                                    method.no_iter_max, max_dist)
 
-        old_dsro = _diststructrobotobj_py2cpp(old_dist_struct)    
-        new_dsro = self.cpp_robot.compute_dist(obj.cpp_obj, q, htm, old_dsro, tol, no_iter_max, max_dist, h+1e-6, eps+1e-6)
-
+    if isinstance(method, Holder):
+        new_dsro = self.cpp_robot.holder_distance(obj.cpp_obj, q, htm, max_dist, method.gamma,
+                                                  method.is_conservative, method.epsilon, method.eps_edge)
         return _diststructrobotobj_cpp2py(new_dsro, obj, self)
-            
-        
-        
+
+    # GJK runs as GAP with h = eps = 1e-6 in the C++ robot distance.
+    h, eps = (method.h, method.eps) if isinstance(method, GAP) else (0, 0)
+    old_dsro = _diststructrobotobj_py2cpp(old_dist_struct)
+    new_dsro = self.cpp_robot.compute_dist(obj.cpp_obj, q, htm, old_dsro, method.tol, method.no_iter_max,
+                                           max_dist, h+1e-6, eps+1e-6)
+
+    return _diststructrobotobj_cpp2py(new_dsro, obj, self)
+
 
 def _compute_dist_python(self, obj, q=None, htm=None, old_dist_struct=None, tol=0.0005, no_iter_max=20,
                   max_dist = np.inf):
@@ -164,8 +176,9 @@ def _compute_dist_python(self, obj, q=None, htm=None, old_dist_struct=None, tol=
                     except:
                         p_obj_0 = np.matrix(np.random.uniform(-100, 100, size=(3, 1)))
 
-                p_obj, p_obj_col, d, _ = Utils.compute_dist(
-                    obj, col_object_copy[i][j], p_obj_0, tol, no_iter_max, mode="python"
+                p_obj, p_obj_col, d, _ = compute_dist(
+                    obj, col_object_copy[i][j],
+                    GJK(tol=tol, no_iter_max=no_iter_max, p_init=p_obj_0, mode="python"),
                 )
 
                 jac_obj_col = jac_dh[i][0:3, :] - Utils.S(p_obj_col - mth_dh[i][0:3, 3]) * jac_dh[i][3:6, :]

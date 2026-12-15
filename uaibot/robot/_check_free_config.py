@@ -1,4 +1,5 @@
 from uaibot.utils import *
+from uaibot.distance import GJK, compute_dist
 import numpy as np
 
 def _check_free_config(self, q=None, htm=None, obstacles=[],
@@ -133,8 +134,8 @@ def _check_free_config_python(self, q=None, htm=None, obstacles=[],
         j = list_col_check[k][2]
 
         if Utils.compute_aabbdist(obstacles[j], col_object_copy[i][isub]) == 0:
-            _, _, d, _ = Utils.compute_dist(obstacles[j], col_object_copy[i][isub] \
-                                                     , None, tol, no_iter_max, mode='python')
+            _, _, d, _ = compute_dist(obstacles[j], col_object_copy[i][isub],
+                                      GJK(tol=tol, no_iter_max=no_iter_max, mode='python'))
             if d < dist_tol:
                 collided = True
                 message = "Collision between link " + str(i) + " (col object " + str(isub) + ") and obstacle "+str(j)+"."
@@ -155,8 +156,8 @@ def _check_free_config_python(self, q=None, htm=None, obstacles=[],
 
             if Utils.compute_aabbdist(col_object_copy[i][isub], col_object_copy[j][jsub]) == 0:
 
-                _, _, d, _ = Utils.compute_dist(col_object_copy[i][isub], col_object_copy[j][jsub] \
-                                                         , None, tol, no_iter_max, mode='python')
+                _, _, d, _ = compute_dist(col_object_copy[i][isub], col_object_copy[j][jsub],
+                                      GJK(tol=tol, no_iter_max=no_iter_max, mode='python'))
                 
                 if d < dist_tol:
                     collided = True

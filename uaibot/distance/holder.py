@@ -6,7 +6,7 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 
-from uaibot.utils.distances import holder_distance
+from uaibot.utils.distances import _holder_distance
 
 from ._common import check_scalar
 from ._registry import register_distance
@@ -14,7 +14,7 @@ from ._registry import register_distance
 
 @dataclass(frozen=True)
 class Holder:
-    """Hölder distance; wraps uaibot.utils.holder_distance for one pair.
+    """Hölder distance between one pair of Box/ConvexPolytope objects.
 
     is_conservative uses face directions; False also includes both signs of
     every edge direction. mode is 'cpp' (or 'c++'), 'torch' or 'auto' (C++ if
@@ -60,7 +60,7 @@ def _to_numpy(x):
 def _holder(obj_a, obj_b, method: Holder) -> HolderResult:
     if isinstance(obj_a, Sequence) or isinstance(obj_b, Sequence):
         raise TypeError("compute_dist is pairwise; pass single objects")
-    distances, gradients = holder_distance(
+    distances, gradients = _holder_distance(
         obj_a,
         obj_b,
         gamma=method.gamma,

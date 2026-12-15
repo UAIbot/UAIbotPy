@@ -24,7 +24,7 @@ Thank you for contributing to UAIbotPy! Follow these guidelines to ensure smooth
   - Follow the same error-handling pattern as bug fixes.
   - Add comprehensive unittests and update `noxfile.py`.
 - **Hybrid Approach**:
-  - If providing both versions, follow [`Utils.compute_dist`](../uaibot/utils/utils.py).
+  - If providing both versions, follow the [`GJK` distance method](../uaibot/distance/gjk.py).
 
 ### 3. New Robot Models
 

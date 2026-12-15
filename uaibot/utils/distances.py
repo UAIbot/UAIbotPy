@@ -1,11 +1,11 @@
 import numpy as np
 from collections.abc import Sequence as _Sequence
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 from math import exp
 from .basic import cvt
 from .types import Vector, MetricObject
-from .typecheck import is_a_number, is_a_natural_number, is_a_vector, is_a_metric_object
-from ._backends import get_backend, get_holder_backend as _get_holder_backend
+from .typecheck import is_a_number
+from ._backends import get_holder_backend as _get_holder_backend
 from ._cpp import GeometryKind, get_cpp_kind, is_a_cpp_object, obj_to_cpp
 
 
@@ -107,7 +107,7 @@ def _scalar(value, label, positive):
     return value
 
 
-def holder_distance(
+def _holder_distance(
     objects_a,
     objects_b=None,
     gamma: float = 2.0,
@@ -182,110 +182,3 @@ def holder_distance(
         gradient = gradients["grad_HA"] + gradients["grad_HB"]
         gradients = {"grad_HA": gradient, "grad_HB": gradient}
     return distances, gradients
-
-
-def compute_dist(
-    obj_a: MetricObject,
-    obj_b: MetricObject,
-    p_a_init: Optional[Vector] = None,
-    tol: float = 0.001,
-    no_iter_max: int = 20,
-    h: float = 0,
-    eps: float = 0,
-    mode: str = "auto",
-    *,
-    distance: Optional[str] = None,
-    **holder_options,
-):
-    """Compute an object-to-object distance selected by the keyword distance.
-
-    'euclidean' returns unsigned closest-point distance. 'gdf' uses the C++
-    Generalized Distance Function. Both return the legacy tuple
-    (point_a, point_b, distance, convergence_history). Explicit GDF uses
-    h=eps=0.01 when both are zero. At least one must reach the C++ smoothing
-    threshold (1e-5) when supplying nonzero smoothing parameters.
-
-    'holder' (also 'hdsdf') returns (distance_matrix, pose_gradients) as
-    described by holder_distance. Its keyword options include gamma, epsilon,
-    skip_gradient and device.
-
-    p_a_init is an optional three-dimensional starting point. tol and
-    no_iter_max control the iterative Python Euclidean and C++ GDF paths.
-    Omit distance to preserve the legacy h/eps-based selection. 'python'
-    uses alternating projections for Euclidean distance. 'cpp' (or 'c++')
-    requires the extension. 'auto' tries C++ before the applicable fallback.
-    """
-    if distance is not None:
-        if not isinstance(distance, str) or distance.lower() not in (
-            "euclidean", "gdf", "holder", "hdsdf"
-        ):
-            raise ValueError("distance must be 'euclidean', 'gdf', 'holder', or 'hdsdf'")
-        distance = distance.lower()
-
-    h, eps = _scalar(h, "h", False), _scalar(eps, "eps", False)
-    if distance in ("holder", "hdsdf"):
-        if (h, eps, tol, no_iter_max) != (0, 0, 0.001, 20) or p_a_init is not None:
-            raise ValueError(
-                "Hölder distance does not use h, eps, p_a_init, tol, or no_iter_max"
-            )
-        return holder_distance(obj_a, obj_b, mode=mode, **holder_options)
-    if holder_options:
-        names = ", ".join(sorted(holder_options))
-        raise TypeError(f"Hölder distance options require distance='holder': {names}")
-    if mode == "torch":
-        raise NotImplementedError("mode='torch' is available for Hölder distance")
-    if distance == "euclidean" and (h != 0 or eps != 0):
-        raise ValueError("Euclidean distance requires h=eps=0")
-    if distance == "gdf":
-        if h == 0 and eps == 0:
-            h = eps = 0.01
-        elif max(h, eps) < 1.0e-5:
-            raise ValueError("GDF requires h or eps to be at least 1e-5")
-
-    tol = _scalar(tol, "tol", True)
-    if not is_a_natural_number(no_iter_max) or no_iter_max == 0:
-        raise ValueError("no_iter_max must be a positive integer")
-    no_iter_max = int(no_iter_max)
-    if p_a_init is not None:
-        if not is_a_vector(p_a_init, 3) or not np.isfinite(np.asarray(p_a_init)).all():
-            raise ValueError("p_a_init must be a finite 3-D vector or None")
-        p_a = cvt(p_a_init)
-    else:
-        p_a = None
-
-    backend = get_backend(mode)
-    if backend is None:
-        if distance == "gdf":
-            raise NotImplementedError("GDF requires the C++ backend")
-        if not (is_a_metric_object(obj_a) and is_a_metric_object(obj_b)):
-            raise TypeError("Python distance requires two Metric objects")
-        if any(get_cpp_kind(obj) is GeometryKind.POINT_CLOUD for obj in (obj_a, obj_b)):
-            raise NotImplementedError(
-                "Point-cloud distance is not supported by the Python implementation"
-            )
-        if h != 0 or eps != 0:
-            raise ValueError(
-                "Python distance requires h=eps=0; select mode='cpp' for smoothing"
-            )
-        if p_a is None:
-            p_a = cvt(np.random.uniform(-3, 3, size=3))
-        return _compute_dist_python(obj_a, obj_b, p_a, tol, no_iter_max)
-
-    def native(obj):
-        if is_a_cpp_object(obj, backend=backend):
-            return obj
-        if not is_a_metric_object(obj):
-            raise TypeError("C++ distance requires Metric or native primitive objects")
-        return obj_to_cpp(obj)
-
-    obj_a_cpp, obj_b_cpp = native(obj_a), native(obj_b)
-    if p_a is None:
-        if h >= 1.0e-5:
-            seed = obj_a_cpp.dist_to(
-                obj_b_cpp, 0.0, 0.0, tol, no_iter_max, cvt([0.0, 0.0, 0.0])
-            )
-            p_a = cvt(seed.proj_A)
-        else:
-            p_a = cvt(np.random.uniform(-3, 3, size=3))
-    result = obj_a_cpp.dist_to(obj_b_cpp, h, eps, tol, no_iter_max, p_a)
-    return cvt(result.proj_A), cvt(result.proj_B), result.dist, result.hist_error

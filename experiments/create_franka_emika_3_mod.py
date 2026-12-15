@@ -6,6 +6,7 @@ from uaibot.graphics.meshmaterial import MeshMaterial
 from uaibot.graphics.model3d import Model3D
 
 from uaibot import Box
+from uaibot.distance import Holder
 # from uaibot.simobjects.ball import Ball
 from uaibot.simobjects.box import Box
 from uaibot.simobjects.cylinder import Cylinder
@@ -481,7 +482,7 @@ if __name__ == "__main__":
     htm0 = Utils.trn([0.0, 0, 0.8])
     box = Box(htm=htm0, width=0.2, depth=0.2, height=0.2, color="orange", opacity=0.5)
     sim.add(box)
-    dsro = robot.holder_distance(box, gamma=2, is_conservative=False, epsilon=1e-3)
+    dsro = robot.compute_dist(box, method=Holder(gamma=2, is_conservative=False, epsilon=1e-3))
     # Each element is the signed distance between i-th link collision primitive and the box.
     signed_distances = dsro.dist_vect
     gradients = dsro.jac_dist_mat

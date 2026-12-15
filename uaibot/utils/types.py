@@ -24,6 +24,15 @@ class Groupable(ObjSim):
 class Metric(ObjSim):
     """Anything for which a distance / projection can be computed."""
 
+    def compute_dist(self, obj, method=None):
+        """Distance to obj with a method from uaibot.distance (default GJK()).
+
+        Same as uaibot.distance.compute_dist(self, obj, method).
+        """
+        from uaibot.distance import compute_dist  # lazy: this module is a leaf
+
+        return compute_dist(self, obj, method)
+
 
 class Simple(Metric, Groupable):
     """Ball, Box, Cylinder, ConvexPolytope."""

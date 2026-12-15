@@ -4,6 +4,7 @@ import numpy as np
 from uaibot.simobjects.pointcloud import PointCloud
 from uaibot.simobjects.ball import Ball
 from uaibot.simobjects.box import Box
+from uaibot.distance import GJK
 
 class TestBall:
     @pytest.fixture
@@ -60,7 +61,7 @@ class TestBall:
     def test_distance_computation(self, default_ball):
         """Test distance between balls"""
         ball_copy = default_ball.copy()
-        res = default_ball.compute_dist(ball_copy, mode="c++")
+        res = default_ball.compute_dist(ball_copy, GJK(mode="c++"))
         mode = "c++"
         if mode == "c++":
             assert len(res) == 4

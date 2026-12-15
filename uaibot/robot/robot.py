@@ -1,6 +1,7 @@
 import os
 import numpy as np
 from uaibot.utils import Utils
+from uaibot.distance import GAP, GJK, Holder
 from uaibot.graphics.model3d import Model3D
 from uaibot.simobjects.group import Group
 from uaibot.simobjects.frame import Frame
@@ -28,8 +29,8 @@ from ._update_col_object import _update_col_object
 from ._attach_object import _attach_object
 from ._detach_object import _detach_object
 
-from ._compute_dist import _compute_dist, _diststructrobotobj_cpp2py
-from ._compute_dist_auto import _compute_dist_auto, _diststructrobotauto_cpp2py
+from ._compute_dist import _compute_dist
+from ._compute_dist_auto import _compute_dist_auto
 from ._check_free_config import _check_free_config
 
 from ._create_kuka_kr5 import _create_kuka_kr5
@@ -685,14 +686,15 @@ class Robot(Groupable):
 
     def constrained_control(self, htm_tg: HTMatrix, q: Optional[Vector] = None, obstacles: List[MetricObject]=[], 
                             htm: Optional[HTMatrix] = None, Kp: float =  2.0, eta_obs: float = 0.3, eta_auto: float = 0.3, eta_joint: float = 0.3, 
-                              eps_to_obs: float = 0.003, h_to_obs: float = 0.003, eps_auto: float = 0.02,  h_auto: float = 0.05, 
+                              obs_method: GJK | GAP | Holder = GAP(h=0.003, eps=0.003, tol=0.0005),
+                              auto_method: GJK | GAP | Holder = GAP(h=0.05, eps=0.02, tol=0.0005),
                               d_safe_obs: float = 0.02, d_safe_auto: float = 0.002, d_safe_jl: float = (np.pi/180)*5,
                               eps_reg: float = 0.01) -> Tuple[np.matrix, float, float, float, float]:
         
 
         
         return _constrained_control(self, htm_tg, q, obstacles, htm, Kp, eta_obs, eta_auto, eta_joint, 
-                              eps_to_obs, h_to_obs, eps_auto,  h_auto, d_safe_obs, d_safe_auto, d_safe_jl,eps_reg)
+                              obs_method, auto_method, d_safe_obs, d_safe_auto, d_safe_jl,eps_reg)
     
     @staticmethod
     def vector_field_SE3(
@@ -1291,10 +1293,10 @@ class Robot(Groupable):
     # Distance computation and collision
     #######################################
 
-    def compute_dist(self, obj: MetricObject, q: Optional[Vector] = None, htm: Optional[HTMatrix]=None, 
-                     old_dist_struct : Optional["DistStructRobotObj"] = None, tol: float = 0.0005, 
-                     no_iter_max: int = 20, max_dist: float = np.inf, h: float = 0, eps: float = 0, 
-                     mode: str = 'auto') -> "DistStructRobotObj":
+    def compute_dist(self, obj: MetricObject, q: Optional[Vector] = None, htm: Optional[HTMatrix]=None,
+                     method: Optional[GJK | GAP | Holder] = None,
+                     old_dist_struct : Optional["DistStructRobotObj"] = None,
+                     max_dist: float = np.inf) -> "DistStructRobotObj":
         """
     Compute the  distance structure from each one of the robot's link to a
     'simple' external object (see Utils.IS_SIMPLE), given a joint and base
@@ -1303,13 +1305,21 @@ class Robot(Groupable):
     This function can be faster if some distance computations are avoided.
     See the description of the parameter 'max_dist'.
 
-    The distance is either Euclidean distance or differentiable.
-    
-    If h>0 or eps > 0, it computes the Euclidean distance and it uses GJK's algorithm.
-    
-    Else, it computes the differentiable distance through Generalized Alternating Projection (GAP).
+    The distance is selected by 'method' (see uaibot.distance):
+
+    GJK(): Euclidean distance. In c++ it is computed as GAP with h = eps = 1e-6.
+    With GJK(mode='python') it uses alternating projections.
+
+    GAP(h, eps): differentiable distance through Generalized Alternating Projection (GAP).
     See the paper 'A Differentiable Distance Metric for Robotics Through Generalized Alternating Projection'.
     This only works in c++ mode, though.
+
+    Holder(...): Hölder distance, only for Box and ConvexPolytope objects and only in c++.
+    The joint-space Jacobians are always computed (compute_gradient is ignored).
+    The closest points are not computed (they are zero).
+
+    In GJK and GAP, tol and no_iter_max are the convergence criterion and the maximum number
+    of iterations. p_init is not used: use 'old_dist_struct' instead.
 
     Parameters
     ----------
@@ -1325,42 +1335,21 @@ class Robot(Groupable):
         The robot base's configuration.
         (default: the same as the current htm).
 
+    method : GJK, GAP or Holder object
+        The distance method.
+        (default: GJK(tol=0.0005)).
+
     old_dist_struct : 'DistStructRobotObj' object
         'DistStructRobotObj' obtained previously for the same robot and external object.
         Can be used to enhance the algorithm speed using the previous closest
-        point as an initial guess.
+        point as an initial guess. Not used by Holder.
         (default: None).
-
-    tol : positive float
-        Convergence criterion of GAP: it stops when ||a[k+1]-a[k]|| < tol.
-        Only valid when h > 0 or eps > 0
-        (default: 0.0005 m)      
-
-    no_iter_max : positive int 
-        Maximum number of iterations of GAP.
-        Only valid when h > 0 or eps > 0
-        (default: 20 iterations) 
 
     max_dist: positive float
         The algorithm uses an axis aligned bounding box (aabb) to avoid some distance computations.
         The algorithm skips a more precise distance computation if the distance between the aabb
         of the primitive objects composing the link and 'obj' is less than 'max_dist' (in meters).
         (default: infinite).
-
-    h : nonnegative float
-        h parameter in the generalized distance function.
-        If h=0 and eps=0, it is simply the Euclidean distance.
-        (default: 0) 
-
-    eps : nonnegative float
-        h parameter in the generalized distance function.
-        If h=0 and eps=0, it is simply the Euclidean distance.
-        (default: 0) 
-                
-    mode : string
-        'c++' for the c++ implementation, 'python' for the python implementation
-        and 'auto' for automatic ('c++' is available, else 'python')
-        (default: 'auto').
 
     Returns
     -------
@@ -1369,11 +1358,11 @@ class Robot(Groupable):
         collision model. Contains a list of m 'DistStructLinkObj' objects.
     """
 
-        return _compute_dist(self, obj, q, htm, old_dist_struct, tol, no_iter_max, max_dist, h, eps, mode)
+        return _compute_dist(self, obj, q, htm, old_dist_struct, max_dist, method)
 
-    def compute_dist_auto(self, q: Optional[Vector] = None, old_dist_struct: Optional["DistStructRobotAuto"]=None, 
-                          tol: float =0.0005, no_iter_max: int = 20, max_dist: float = np.inf, 
-                          h: float = 0, eps: float = 0, mode: str = 'auto') -> "DistStructRobotAuto":
+    def compute_dist_auto(self, q: Optional[Vector] = None, method: Optional[GJK | GAP | Holder] = None,
+                          old_dist_struct: Optional["DistStructRobotAuto"]=None,
+                          max_dist: float = np.inf) -> "DistStructRobotAuto":
         """
     Compute the  distance structure from each one of the robot's links to itself
     (auto collision), given a joint and base configuration.
@@ -1386,13 +1375,7 @@ class Robot(Groupable):
     This function can be faster if some distance computations are avoided.
     See the description of the parameter 'max_dist'.
 
-    The distance is either Euclidean distance or differentiable.
-    
-    If h>0 or eps > 0, it computes the Euclidean distance and it uses GJK's algorithm.
-    
-    Else, it computes the differentiable distance through Generalized Alternating Projection (GAP).
-    See the paper 'A Differentiable Distance Metric for Robotics Through Generalized Alternating Projection'.
-    This only works in c++ mode, though.
+    The distance is selected by 'method', as in 'compute_dist' (GJK, GAP or Holder).
 
     Parameters
     ----------
@@ -1400,21 +1383,15 @@ class Robot(Groupable):
         The manipulator's joint configuration.
         (default: the current  joint configuration (robot.q) for the manipulator).
 
+    method : GJK, GAP or Holder object
+        The distance method.
+        (default: GJK(tol=0.0005)).
+
     old_dist_struct : 'DistStructRobotAuto' object
         'DistStructRobotAuto' obtained previously for the same robot.
         Can be used to enhance the algorithm speed using the previous closest
-        point as an initial guess.
+        point as an initial guess. Not used by Holder.
         (default: None).
-
-    tol : positive float
-        Convergence criterion of GAP: it stops when ||a[k+1]-a[k]|| < tol.
-        Only valid when h > 0 or eps > 0.
-        (default: 0.0005 m)      
-
-    no_iter_max : positive int 
-        Maximum number of iterations of GAP.
-        Only valid when h > 0 or eps > 0
-        (default: 20 iterations) 
 
     max_dist: positive float
         The algorithm uses an axis aligned bounding box (aabb) to avoid some distance computations.
@@ -1422,21 +1399,6 @@ class Robot(Groupable):
         of the primitive objects composing the link and 'obj' is less than 'max_dist' (in meters).
         (default: infinite).
 
-    h : nonnegative float
-        h parameter in the generalized distance function.
-        If h=0 and eps=0, it is simply the Euclidean distance.
-        (default: 0) 
-
-    eps : nonnegative float
-        h parameter in the generalized distance function.
-        If h=0 and eps=0, it is simply the Euclidean distance.
-        (default: 0) 
-        
-    mode : string
-        'c++' for the c++ implementation, 'python' for the python implementation
-        and 'auto' for automatic ('c++' is available, else 'python')
-        (default: 'auto').
-        
     Returns
     -------
     dist_struct : 'DistStructRobotAuto' object
@@ -1444,26 +1406,7 @@ class Robot(Groupable):
         collision model. Contains a list of m 'DistStructLinkLink' objects.
     """
 
-        return _compute_dist_auto(self, q, old_dist_struct, tol, no_iter_max, max_dist, h, eps, mode)
-
-    def holder_distance(self, obj: MetricObject, q: Optional[Vector] = None, htm: Optional[HTMatrix]=None,
-                        max_dist: float = np.inf, gamma: float = 1e-2, is_conservative: bool = True,
-                        epsilon: float = 1e-6, eps_edge: float=-1, mode: str = 'auto') -> "DistStructRobotObj":
-        """Return link-to-object Hölder distances and joint-space Jacobians."""
-        if q is None:
-            q = self.q
-        if htm is None:
-            htm = self.htm
-        dsro = self.cpp_robot.holder_distance(obj.cpp_obj, q, htm, max_dist, gamma, is_conservative, epsilon, eps_edge)
-        return _diststructrobotobj_cpp2py(dsro, obj, self)
-
-    def holder_distance_auto(self, q: Optional[Vector] = None, max_dist: float = np.inf, gamma: float = 1e-2,
-                             is_conservative: bool = True, epsilon: float = 1e-6, eps_edge: float=-1, mode: str = 'auto') -> "DistStructRobotAuto":
-        """Return self-collision Hölder distances and joint-space Jacobians."""
-        if q is None:
-            q = self.q
-        dsra = self.cpp_robot.holder_distance_auto(q, max_dist, gamma, is_conservative, epsilon, eps_edge)
-        return _diststructrobotauto_cpp2py(dsra, self)
+        return _compute_dist_auto(self, q, old_dist_struct, max_dist, method)
 
     def check_free_config(self, q: Optional[Vector]=None, htm: Optional[HTMatrix]=None, 
                           obstacles: List[MetricObject]=[], check_joint: bool = True, check_auto: bool = True,

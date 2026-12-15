@@ -23,7 +23,6 @@ from uaibot.utils import (
     is_a_simple_object,
     is_a_vector,
     obj_to_cpp,
-    compute_dist,
     trn,
     register_cpp_type,
     GeometryKind,
@@ -380,25 +379,6 @@ class Ball(Simple):
                 size=disc,
             )
 
-    # Compute distance to an object
-    def compute_dist(
-        self,
-        obj: MetricObject,
-        p_init: Optional[Vector] = None,
-        tol: float = 0.001,
-        no_iter_max: int = 20,
-        h: float = 0,
-        eps: float = 0,
-        mode: str = "auto",
-        *,
-        distance: Optional[str] = None,
-        **holder_options,
-    ):
-        """Compute the selected distance to obj. See uaibot.utils.compute_dist."""
-        return compute_dist(
-            self, obj, p_init, tol, no_iter_max, h, eps, mode,
-            distance=distance, **holder_options,
-        )
 
     def projection(
         self, point: Vector, h: float = 0, eps: float = 0, mode: str = "auto"

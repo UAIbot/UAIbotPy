@@ -1,5 +1,6 @@
 from utils_test import *
 import uaibot as ub
+from uaibot.distance import GAP
 import time
 import sys
 import matplotlib.pyplot as plt
@@ -64,7 +65,7 @@ for k in range(No):
         obj.add_ani_frame(t,htm=htm)
 
 
-    fun = lambda _q : robot.compute_dist(q = _q, obj = obj, eps=eps, h=h).get_item(5,0).distance()
+    fun = lambda _q : robot.compute_dist(q = _q, obj = obj, method=GAP(h=h, eps=eps, tol=0.0005)).get_item(5,0).distance()
     
     der_ana_hist = []
     der_num_hist = []
@@ -77,7 +78,7 @@ for k in range(No):
         qdot = np.matrix([1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0]).transpose()
         robot.add_ani_frame(t, robot.q+qdot*dt)
         
-        dr = robot.compute_dist(q = robot.q, obj = obj, eps=eps, h=h, no_iter_max=10, old_dist_struct = old_dr)
+        dr = robot.compute_dist(q = robot.q, obj = obj, method=GAP(h=h, eps=eps, tol=0.0005, no_iter_max=10), old_dist_struct = old_dr)
         old_dr = dr
         
         der_ana_hist.append(dr.get_item(5,0).distance * (dr.get_item(5,0).jac_distance*qdot)[0,0])

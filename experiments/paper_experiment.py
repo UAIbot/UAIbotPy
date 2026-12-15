@@ -1,6 +1,7 @@
 import pickle
 import numpy as np
 import uaibot as ub
+from uaibot.distance import GAP, Holder
 from create_franka_emika_3_mod import create_franka_emika_3_mod
 import matplotlib
 import matplotlib.pyplot as plt
@@ -209,16 +210,13 @@ def compute_controller(_q):
     for obs in obstacles:
         if mode == 0:
             dr = robot.compute_dist(
-                q=_q, obj=obs, h=h, eps=eps, no_iter_max=no_iter_max, tol=tol
+                q=_q, obj=obs, method=GAP(h=h, eps=eps, no_iter_max=no_iter_max, tol=tol)
             )
         else:
-            dr = robot.holder_distance(
+            dr = robot.compute_dist(
                 obj=obs,
                 q=_q,
-                gamma=gamma,
-                is_conservative=is_conservative,
-                epsilon=epsilon,
-                eps_edge=-1,
+                method=Holder(gamma=gamma, is_conservative=is_conservative, epsilon=epsilon),
             )
         mat_A = np.vstack((mat_A, dr.jac_dist_mat))
         mat_b = np.vstack((mat_b, -eta * (dr.dist_vect - delta_obs)))
@@ -245,15 +243,12 @@ def compute_controller(_q):
     # Implement auto-collision avoidance and stack into A and b
     if mode == 0:
         dr = robot.compute_dist_auto(
-            q=_q, h=0.1, eps=0.01, no_iter_max=no_iter_max, tol=tol
+            q=_q, method=GAP(h=0.1, eps=0.01, no_iter_max=no_iter_max, tol=tol)
         )
     else:
-        dr = robot.holder_distance_auto(
+        dr = robot.compute_dist_auto(
             q=_q,
-            gamma=gamma,
-            is_conservative=is_conservative,
-            epsilon=epsilon,
-            eps_edge=-1,
+            method=Holder(gamma=gamma, is_conservative=is_conservative, epsilon=epsilon),
         )
     auto_dist = np.min(dr.dist_vect)
     dist_vect_auto_d = dr.dist_vect

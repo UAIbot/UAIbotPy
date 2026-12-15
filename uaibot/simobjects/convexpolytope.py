@@ -23,8 +23,6 @@ from uaibot.utils import (
     is_a_simple_object,
     is_a_vector,
     obj_to_cpp,
-    compute_dist,
-    holder_distance,
     solve_qp,
     trn,
     register_cpp_type,
@@ -624,25 +622,6 @@ class ConvexPolytope(Simple):
                 size=disc / 2,
             )
 
-    # Compute distance to an object
-    def compute_dist(
-        self,
-        obj: MetricObject,
-        p_init: Optional[Vector] = None,
-        tol: float = 0.001,
-        no_iter_max: int = 20,
-        h: float = 0,
-        eps: float = 0,
-        mode: str = "auto",
-        *,
-        distance: Optional[str] = None,
-        **holder_options,
-    ):
-        """Compute the selected distance to obj. See uaibot.utils.compute_dist."""
-        return compute_dist(
-            self, obj, p_init, tol, no_iter_max, h, eps, mode,
-            distance=distance, **holder_options,
-        )
 
     # Compute the projection of a point into an object
     def projection(
@@ -712,27 +691,6 @@ class ConvexPolytope(Simple):
         else:
             pr = obj_cpp.projection(cvt(point), h, eps)
             return cvt(pr.proj), pr.dist
-
-    def holder_distance(
-        self,
-        obj: MetricObject,
-        gamma: float = 2.0,
-        is_conservative: bool = True,
-        skip_gradient: bool = False,
-        epsilon: float = 1e-6,
-        eps_edge: float = 1e-6,
-        mode: str = "auto",
-        *,
-        device=None,
-    ):
-        """Return the (1, 1) distance matrix and both (1, 6) pose gradients.
-
-        See uaibot.utils.holder_distance for the pose convention and options.
-        """
-        return holder_distance(
-            self, obj, gamma, is_conservative, skip_gradient, epsilon,
-            eps_edge, mode, device=device,
-        )
 
 
 register_cpp_type(ConvexPolytope, GeometryKind.CONVEX_POLYTOPE)

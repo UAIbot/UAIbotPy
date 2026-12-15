@@ -1,5 +1,6 @@
 from utils_test import *
 import uaibot as ub
+from uaibot.distance import compute_dist
 import time
 import sys
 import os
@@ -36,7 +37,7 @@ for i in range(N):
 
         if not cont:
             start = time.time() 
-            p1, p2, d, _ = ub.Utils.compute_dist(obj1, obj2)
+            p1, p2, d, _ = compute_dist(obj1, obj2)
             end = time.time() 
             cont = d < 0.2
             

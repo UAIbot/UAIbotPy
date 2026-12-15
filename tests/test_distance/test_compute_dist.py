@@ -12,6 +12,7 @@ from uaibot.distance import (
     compute_dist,
     register_distance,
 )
+from uaibot.utils.distances import _holder_distance
 
 
 @pytest.fixture
@@ -28,18 +29,18 @@ def test_default_is_gjk(boxes):
 
 
 @pytest.mark.parametrize("mode", ["cpp", "python"])
-def test_gjk_matches_utils(boxes, mode):
+def test_gjk_is_euclidean(boxes, mode):
     p_a, p_b, d, hist = compute_dist(*boxes, GJK(mode=mode, tol=1e-6, no_iter_max=2000))
-    d_ref = ub.Utils.compute_dist(*boxes, tol=1e-6, no_iter_max=2000, mode=mode)[2]
-    assert d == pytest.approx(d_ref, abs=1e-3)
+    assert d == pytest.approx(2.0, abs=1e-3)
     assert np.linalg.norm(p_a - p_b) == pytest.approx(d, abs=1e-3)
 
 
-def test_gap_matches_utils(boxes):
+def test_gap_is_smooth_lower_bound(boxes):
     res = compute_dist(*boxes, GAP(h=0.1, eps=0.02, tol=1e-5, no_iter_max=2000))
     assert isinstance(res, GAPResult)
-    d_ref = ub.Utils.compute_dist(*boxes, tol=1e-5, no_iter_max=2000, h=0.1, eps=0.02)[2]
-    assert res.distance == pytest.approx(d_ref, abs=1e-4)
+    assert 0 < res.distance < 2.0
+    small = compute_dist(*boxes, GAP(h=1e-4, eps=1e-4, tol=1e-6, no_iter_max=2000))
+    assert small.distance == pytest.approx(2.0, abs=1e-3)
 
 
 def test_gap_rejects_zero_smoothing():
@@ -61,11 +62,11 @@ def _holder_options(mode):
 
 @pytest.mark.parametrize("mode", ["cpp", "torch"])
 @pytest.mark.parametrize("conservative", [True, False])
-def test_holder_matches_utils(boxes, mode, conservative):
+def test_holder_matches_kernel(boxes, mode, conservative):
     options = _holder_options(mode)
     res = compute_dist(*boxes, Holder(is_conservative=conservative, **options))
     assert isinstance(res, HolderResult)
-    d_ref, g_ref = ub.Utils.holder_distance(*boxes, is_conservative=conservative, **options)
+    d_ref, g_ref = _holder_distance(*boxes, is_conservative=conservative, **options)
     to_np = lambda x: x.detach().cpu().numpy() if hasattr(x, "detach") else np.asarray(x)
     assert res.distance == pytest.approx(float(to_np(d_ref)[0, 0]), abs=1e-6)
     assert res.grad_a.shape == res.grad_b.shape == (6,)
