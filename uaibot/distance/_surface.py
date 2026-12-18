@@ -1,9 +1,12 @@
 """Helpers shared by the distances between oriented surfaces (HNESDF, Beker).
 
 Supported objects expose ``_oriented_surface()`` returning
-(points_local (m,3), normals_local (m,3), weights (m,), centers (k,3), htm),
-or None when they have no oriented surface, plus a ``_surface_cache``
-attribute. Currently: PointCloud with normals.
+(points (m,3), normals (m,3), weights (m,), centers (k,3)) in the object's
+frame, or None when they have no oriented surface, plus a ``_surface_cache``
+attribute. The surface is sampled once per object; its pose is read from
+``obj.htm`` at every query (objects without htm, such as PointCloud, are in
+world coordinates). Currently: PointCloud with normals, Box with
+surface_spacing.
 """
 
 from numbers import Real
@@ -33,16 +36,16 @@ def device_and_dtype(method):
 
 
 def surface_cache(obj):
-    """The object's SurfaceCache (built on first use) and its htm (4x4 array)."""
+    """The object's SurfaceCache (built on first use) and its current pose (4x4 array)."""
     from uaibot.gpu.surface import SurfaceCache
 
-    surface = obj._oriented_surface() if hasattr(obj, "_oriented_surface") else None
-    if surface is None:
-        raise TypeError(
-            "This distance requires objects with an oriented surface "
-            "(e.g. PointCloud with normals)"
-        )
-    points, normals, weights, centers, htm = surface
-    if obj._surface_cache is None:
-        obj._surface_cache = SurfaceCache(points, normals, weights, centers)
-    return obj._surface_cache, np.asarray(htm, dtype=float)
+    if getattr(obj, "_surface_cache", None) is None:
+        surface = obj._oriented_surface() if hasattr(obj, "_oriented_surface") else None
+        if surface is None:
+            raise TypeError(
+                "This distance requires objects with an oriented surface "
+                "(e.g. PointCloud with normals)"
+            )
+        obj._surface_cache = SurfaceCache(*surface)
+    htm = getattr(obj, "htm", None)
+    return obj._surface_cache, np.identity(4) if htm is None else np.asarray(htm, dtype=float)

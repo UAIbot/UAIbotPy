@@ -328,15 +328,14 @@ class PointCloud(Metric):
     def _oriented_surface(self):
         """Oriented surface for HNESDF and Beker, or None if there are no normals.
 
-        Returns (points (m,3), normals (m,3), weights (m,), centers (1,3), htm).
+        Returns (points (m,3), normals (m,3), weights (m,), centers (1,3)).
         The cloud is already in world coordinates, so its frame is the world
-        frame (htm = identity); centers seed the numerical minimum search.
+        frame; centers seed the numerical minimum search.
         """
         if self._normals is None:
             return None
         points = np.array(self._points, dtype=float).T
-        return (points, self._normals.T, self._weights,
-                points.mean(axis=0, keepdims=True), np.identity(4))
+        return points, self._normals.T, self._weights, points.mean(axis=0, keepdims=True)
 
     def aabb(self, mode="auto"):
         """

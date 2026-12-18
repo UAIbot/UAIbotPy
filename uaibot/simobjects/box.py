@@ -68,6 +68,13 @@ class Box(Simple):
     mesh_material: 'MeshMaterial' object
         The object mesh material. If set to 'None', the default is used.
         (default: None).
+
+    surface_spacing : positive float or None
+        Maximum spacing, in meters, of the oriented surface samples used by the
+        HNESDF and Beker distances. These sums approximate surface integrals, so
+        the spacing should be small compared with their smoothing parameter h.
+        If None, no samples are built and those distances are not available.
+        (default: None).
     """
 
     #######################################
@@ -88,6 +95,11 @@ class Box(Simple):
     def depth(self) -> float:
         """The box depth, in meters."""
         return self._depth
+
+    @property
+    def surface_spacing(self) -> Optional[float]:
+        """Maximum spacing of the oriented surface samples (HNESDF/Beker), or None."""
+        return self._surface_spacing
 
     @property
     def name(self) -> str:
@@ -129,6 +141,7 @@ class Box(Simple):
         color: str = "red",
         opacity: float = 1,
         mesh_material: Optional["MeshMaterial"] = None,
+        surface_spacing: Optional[float] = None,
     ) -> "Box":
 
         # Error handling
@@ -167,6 +180,12 @@ class Box(Simple):
 
         if (not is_a_number(opacity)) or opacity < 0 or opacity > 1:
             raise Exception("The parameter 'opacity' should be a float between 0 and 1")
+
+        if surface_spacing is not None and (
+            isinstance(surface_spacing, bool) or not is_a_number(surface_spacing)
+            or not np.isfinite(surface_spacing) or surface_spacing <= 0
+        ):
+            raise Exception("The parameter 'surface_spacing' should be None or a positive float.")
             # end error handling
 
         self._width = width
@@ -176,6 +195,8 @@ class Box(Simple):
         self._name = name
         self._frames = []
         self._max_time = 0
+        self._surface_spacing = None if surface_spacing is None else float(surface_spacing)
+        self._surface_cache = None  # filled by uaibot.distance._surface
 
         if mesh_material is None:
             self._mesh_material = MeshMaterial(color=color, opacity=opacity)
@@ -325,6 +346,7 @@ class Box(Simple):
             self.height,
             self.depth,
             self.color,
+            surface_spacing=self.surface_spacing,
         )
 
     def aabb(self, mode: str = "auto") -> "Box":
@@ -598,6 +620,39 @@ class Box(Simple):
         vertices, _, _ = extract_VEF(self, device=device)
         # Use the same vertex order as get_box_vertices.
         return vertices[[7, 3, 1, 5, 6, 2, 0, 4]]
+
+    def _oriented_surface(self):
+        """Oriented surface samples in the box frame, for HNESDF and Beker.
+
+        Each face is split into ceil(side / surface_spacing) cells along each
+        of its sides, with one sample at every cell center: the face's outward
+        normal and the cell area as weight. No sample lies on an edge.
+        Returns (points (m,3), normals (m,3), weights (m,), centers (1,3)).
+        """
+        if self._surface_spacing is None:
+            raise TypeError(
+                "Box needs surface_spacing to be used with HNESDF/Beker "
+                "(e.g. Box(..., surface_spacing=0.02))."
+            )
+        half = np.array([self.width, self.depth, self.height], dtype=float) / 2
+        points, normals, weights = [], [], []
+        for axis in range(3):
+            tangents = [k for k in range(3) if k != axis]
+            counts = np.maximum(1, np.ceil(2 * half[tangents] / self._surface_spacing)).astype(int)
+            area = np.prod(2 * half[tangents] / counts)
+            grids = [(np.arange(n) + 0.5) * (2 * half[k] / n) - half[k]
+                     for k, n in zip(tangents, counts)]
+            grid = np.stack(np.meshgrid(*grids, indexing="ij"), -1).reshape(-1, 2)
+            for side in (-1.0, 1.0):
+                local = np.zeros((len(grid), 3))
+                local[:, tangents] = grid
+                local[:, axis] = side * half[axis]
+                normal = np.zeros(3)
+                normal[axis] = side
+                points.append(local)
+                normals.append(np.tile(normal, (len(grid), 1)))
+                weights.append(np.full(len(grid), area))
+        return np.concatenate(points), np.concatenate(normals), np.concatenate(weights), np.zeros((1, 3))
 
 
 register_cpp_type(Box, GeometryKind.BOX)
