@@ -67,7 +67,7 @@ def test_matches_paper_definition(device):
     a, b = box_cloud([0, 0, 0]), box_cloud([0.9, 0.1, 0.05], size=(0.3, 0.5, 0.4))
     h = 0.08
     res = compute_dist(a, b, HNESDF(h=h, device=device, dtype="float64", compute_gradient=False))
-    minimum = a._hnesdf_cache.minimum_estimates[h].value
+    minimum = a._surface_cache.derived[("hnesdf_minimum", h)].value
     surf_a = (a.points.T, a.normals.T, a.weights)
     points, normals, areas = b.points.T, b.normals.T, b.weights
     distances = numpy_esdf(points, *surf_a, h)
@@ -86,7 +86,7 @@ def test_matches_paper_definition(device):
 def test_minimum_is_inside(device):
     a = box_cloud([0.3, -0.2, 0.1])
     compute_dist(a, box_cloud([2, 0, 0]), HNESDF(device=device, compute_gradient=False))
-    estimate = a._hnesdf_cache.minimum_estimates[0.1]
+    estimate = a._surface_cache.derived[("hnesdf_minimum", 0.1)]
     # Deepest point of a 0.6 x 0.4 x 0.5 box: about -0.2 (smoothing shifts it a little).
     assert -0.25 < estimate.value < -0.12
     np.testing.assert_allclose(estimate.point, [0.3, -0.2, 0.1], atol=0.05)

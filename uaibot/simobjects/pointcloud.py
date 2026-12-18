@@ -196,7 +196,7 @@ class PointCloud(Metric):
         self._color = color
         self._frames = []
         self._max_time = 0
-        self._hnesdf_cache = None  # filled by uaibot.distance.hnesdf
+        self._surface_cache = None  # filled by uaibot.distance._surface
 
         if os.environ["CPP_SO_FOUND"] == "1":
             self._cpp_obj = obj_to_cpp(self)
@@ -325,8 +325,8 @@ class PointCloud(Metric):
             normals=self.normals, weights=self.weights,
         )
 
-    def _hnesdf_surface(self):
-        """Oriented surface for the h-NESDF, or None if there are no normals.
+    def _oriented_surface(self):
+        """Oriented surface for HNESDF and Beker, or None if there are no normals.
 
         Returns (points (m,3), normals (m,3), weights (m,), centers (1,3), htm).
         The cloud is already in world coordinates, so its frame is the world

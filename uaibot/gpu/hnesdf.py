@@ -9,12 +9,14 @@ frame; area weights act as quadrature weights. Geometry is fixed: autograd
 differentiates query points and rigid poses, not the cached numerical minimum.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from numbers import Real
 
 import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
+
+from .surface import SurfaceCache
 
 
 # Bound pairwise workspaces instead of materializing the whole B x A surface.
@@ -25,34 +27,6 @@ def validate_h(h):
     if isinstance(h, bool) or not isinstance(h, Real) or not np.isfinite(h) or h <= 0:
         raise ValueError("h must be a finite positive number.")
     return float(h)
-
-
-def resolve_device(device="auto"):
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(device)
-    if device.type not in ("cpu", "cuda"):
-        raise ValueError("Distances support CPU and CUDA devices.")
-    if device.type == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("CUDA was requested but is not available.")
-        if device.index is None:
-            device = torch.device("cuda", torch.cuda.current_device())
-    return device
-
-
-def resolve_dtype(dtype, *inputs):
-    if dtype is None:
-        dtype = (torch.float64 if any(isinstance(x, torch.Tensor) and x.dtype == torch.float64
-                                     for x in inputs) else torch.float32)
-    if dtype not in (torch.float32, torch.float64):
-        raise ValueError("Distances support torch.float32 and torch.float64.")
-    return dtype
-
-
-def as_tensor(value, device, dtype):
-    # as_tensor/to preserve an existing tensor's autograd history.
-    return torch.as_tensor(value, device=device, dtype=dtype)
 
 
 def relative_pose(pose_a, pose_b):
@@ -97,14 +71,6 @@ def nesdf_and_gradient(surface_a, surface_b, pose_a, pose_b, h, minimum, *, crea
         operator, = torch.autograd.grad(distance, increment, create_graph=create_graph,
                                         retain_graph=True)
     return distance, operator
-
-
-@dataclass
-class SurfaceTensors:
-    points: torch.Tensor
-    normals: torch.Tensor
-    log_weights: torch.Tensor
-    minima: dict = field(default_factory=dict)
 
 
 def _esdf_block(query, surface, h, gradient):
@@ -240,46 +206,23 @@ def estimate_minimum(surface, h, component_centers):
                                gradients[best].norm().item())
 
 
-class SurfaceDistanceCache:
-    """Resident tensors and minima for one immutable local surface geometry.
+def cached_minimum(cache: SurfaceCache, h, device, dtype):
+    """Cached numerical minimum of D_A^h for one surface geometry.
 
-    A geometry change replaces this object. A rigid motion does not touch it.
     Each h is optimized once, in float64 on the first requested device. Only
     its scalar result is copied if another device/dtype is subsequently used.
+    The estimate is cache.derived[("hnesdf_minimum", h)].
     """
-
-    def __init__(self, points, normals, weights, component_centers):
-        if len(points) == 0:
-            raise ValueError("Distance queries require a nonempty oriented surface.")
-        self._points = points
-        self._normals = normals
-        self._weights = weights
-        self._component_centers = component_centers
-        self.tensors = {}
-        self.minimum_estimates = {}
-
-    def get_tensors(self, device, dtype):
-        key = (device, dtype)
-        if key not in self.tensors:
-            # Cached constants must remain usable in autograd even if the first
-            # query is made inside inference_mode().
-            with torch.inference_mode(False):
-                self.tensors[key] = SurfaceTensors(
-                    torch.tensor(self._points, device=device, dtype=dtype),
-                    torch.tensor(self._normals, device=device, dtype=dtype),
-                    torch.tensor(np.log(self._weights), device=device, dtype=dtype))
-        return self.tensors[key]
-
-    def minimum(self, h, device, dtype):
-        h = validate_h(h)
-        if h not in self.minimum_estimates:
-            with torch.inference_mode(False), torch.enable_grad():
-                surface = self.get_tensors(device, torch.float64)
-                centers = torch.tensor(self._component_centers, device=device, dtype=torch.float64)
-                self.minimum_estimates[h] = estimate_minimum(surface, h, centers)
-        surface = self.get_tensors(device, dtype)
-        if h not in surface.minima:
-            with torch.inference_mode(False):
-                surface.minima[h] = torch.tensor(self.minimum_estimates[h].value,
-                                                device=device, dtype=dtype)
-        return surface.minima[h]
+    h = validate_h(h)
+    key = ("hnesdf_minimum", h)
+    if key not in cache.derived:
+        with torch.inference_mode(False), torch.enable_grad():
+            surface = cache.get_tensors(device, torch.float64)
+            centers = torch.tensor(cache.component_centers, device=device, dtype=torch.float64)
+            cache.derived[key] = estimate_minimum(surface, h, centers)
+    tensor_key = key + (device, dtype)
+    if tensor_key not in cache.derived:
+        with torch.inference_mode(False):
+            cache.derived[tensor_key] = torch.tensor(cache.derived[key].value,
+                                                     device=device, dtype=dtype)
+    return cache.derived[tensor_key]
